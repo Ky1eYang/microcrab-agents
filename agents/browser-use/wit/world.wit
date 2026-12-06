@@ -1,0 +1,15 @@
+package microcrab:browser-use@0.6.0;
+
+world browser-use {
+  include microcrab:agent/agent@0.11.0;
+  import microcrab:agent/tool-content@0.11.1;
+  export microcrab:agent/framed-invoke@0.11.1;
+  import microcrab:net-transport/transport@0.2.0;
+}
+
+world browser-use-outer {
+  include microcrab:agent/agent@0.11.0;
+  import microcrab:agent/tool-content@0.11.1;
+  export microcrab:agent/framed-invoke@0.11.1;
+  import microcrab:host/net@0.2.0;
+}

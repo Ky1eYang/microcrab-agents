@@ -1,103 +1,71 @@
-//! Zig-native values for the Core-owned Coding world. These are not wire layouts.
-//! Keep record fields and variant cases in WIT order: the canonical encoder
-//! uses declaration order, independently of Zig's in-memory representation.
+//! Zig-native values for the Core-owned Coding world (shared agent types + Host/tool DTOs).
+const agent_abi = @import("agent_abi");
+const shared = agent_abi.types;
 
-pub fn Result(comptime Ok: type, comptime Err: type) type {
-    return union(enum) { ok: Ok, err: Err };
-}
+pub const Result = shared.Result;
+pub const ToolFailure = shared.ToolFailure;
+pub const MediaAttachment = shared.MediaAttachment;
+pub const FinalOutput = shared.FinalOutput;
+pub const InitError = shared.InitError;
+pub const InitResult = shared.InitResult;
+pub const DescribeResult = shared.DescribeResult;
+pub const CommunicationError = shared.CommunicationError;
+pub const SessionError = shared.SessionError;
+pub const CallFacts = shared.CallFacts;
+pub const OperationError = shared.OperationError;
+pub const HostError = shared.HostError;
+pub const TravelDirection = shared.TravelDirection;
+pub const TravelInvocation = shared.TravelInvocation;
+pub const EvidenceRef = shared.EvidenceRef;
+pub const TravelRequest = shared.TravelRequest;
+pub const TravelFailure = shared.TravelFailure;
+pub const TravelResult = shared.TravelResult;
 
-pub const ToolFailure = struct {
-    kind: enum { failed, timeout, cancelled },
-    code: []const u8,
-    message: []const u8,
-    retryable: bool,
-};
+// --- microcrab:host/fs@0.2.0 types ---
+pub const FileKind = enum { file, directory, symlink, other };
+pub const OpenFlags = struct {
+    read: bool = false,
+    write: bool = false,
+    create: bool = false,
+    truncate: bool = false,
+    append: bool = false,
+    exclusive: bool = false,
 
-// A resource-table index is not the same as a Host process identity.
-// Keep the two Agent resource transfer modes distinct at the Zig boundary.
-pub const BorrowedBuffer = struct { index: u32 };
-pub const OwnedBuffer = struct {
-    index: ?u32,
-
-    pub fn borrow(self: *const OwnedBuffer) BorrowedBuffer {
-        return .{ .index = self.index orelse @trap() };
-    }
-
-    pub fn take(self: *OwnedBuffer) OwnedBuffer {
-        const index = self.index orelse @trap();
-        self.index = null;
-        return .{ .index = index };
-    }
-};
-
-pub const MediaAttachment = struct { media_type: []const u8, data: []const u8 };
-pub const FinalOutput = struct {
-    content: []const u8,
-    failure: ?ToolFailure = null,
-    attachments: []const MediaAttachment = &.{},
-};
-pub const BufferedOutput = struct { output: OwnedBuffer, include_initial: bool };
-pub const ToolOutput = union(enum) { final: FinalOutput, buffered: BufferedOutput };
-pub const ContentKind = union(enum) { text: void, bytes: []const u8 };
-pub const OutputChannel = struct {
-    name: []const u8,
-    kind: ContentKind,
-
-    pub fn text(name: []const u8) OutputChannel {
-        return .{ .name = name, .kind = .{ .text = {} } };
+    pub fn bits(self: OpenFlags) u32 {
+        var mask: u32 = 0;
+        if (self.read) mask |= 1 << 0;
+        if (self.write) mask |= 1 << 1;
+        if (self.create) mask |= 1 << 2;
+        if (self.truncate) mask |= 1 << 3;
+        if (self.append) mask |= 1 << 4;
+        if (self.exclusive) mask |= 1 << 5;
+        return mask;
     }
 };
-pub const ProcessSource = enum { raw_pipes, shell_text };
-pub const DriverStep = struct { state: []const u8, wake_after_ms: u64, finished: bool };
-pub const InitError = struct { code: []const u8, message: []const u8 };
-pub const InitResult = union(enum) { ready: void, failed: InitError };
-pub const DescribeResult = Result([]const u8, []const u8);
-pub const InvokeResult = Result(ToolOutput, ToolFailure);
-pub const DriveResult = Result(DriverStep, ToolFailure);
-pub const CommunicationError = struct {
-    code: enum { absent, unavailable, rejected, cancelled },
-    message: []const u8,
-};
+pub const FileMeta = struct { kind: FileKind, size: u64, modified_ms: ?u64 };
+pub const DirEntry = struct { name: []const u8, kind: FileKind };
+pub const ListOptions = struct { recursive: bool = false, include_hidden: bool = false };
+pub const FileHandle = struct { id: u64 };
 
-pub const Visibility = enum { visible, invisible, secret };
-pub const Persistence = enum { persisted, ephemeral };
-pub const Role = enum { runtime, client, agent };
-pub const VariableEntry = struct { name: []const u8, value_json: []const u8 };
-pub const MetadataEntry = struct {
-    name: []const u8,
-    visibility: Visibility,
-    persistence: Persistence,
-    owner: Role,
-    editors: []const Role,
+// --- microcrab:host/process@0.2.0 types ---
+pub const ProcessHandle = struct { id: u64, pid: ?u32 };
+pub const ProcessSignal = enum { term, kill, int, hup, usr1, usr2 };
+pub const PtySize = struct { rows: u16, cols: u16 };
+pub const CaptureMode = enum { pipes, private_bytes };
+pub const EnvEntry = struct { key: []const u8, value: []const u8 };
+pub const ProcessSpec = struct {
+    program: []const u8,
+    args: []const []const u8,
+    cwd: ?[]const u8 = null,
+    env: []const EnvEntry = &.{},
+    pty: ?PtySize = null,
+    capture: CaptureMode = .pipes,
 };
-pub const ScopedEntry = struct {
-    name: []const u8,
-    value_json: []const u8,
-    visibility: Visibility,
-    persistence: Persistence,
-    editors: ?[]const Role,
-};
-pub const VariableChangeSet = struct {
-    set: []const VariableEntry,
-    remove: []const []const u8,
-    scoped_set: []const ScopedEntry,
-};
-pub const CallFacts = struct {
-    session_id: []const u8,
-    admitted_mode: ?[]const u8,
-    observed_at_unix_ms: u64,
-};
+pub const ExitStatus = struct { code: ?i32, signal: ?ProcessSignal };
+pub const ProcessState = union(enum) { running: void, exited: ExitStatus, failed: []const u8 };
+pub const ProcessStatus = struct { pid: ?u32, state: ProcessState, elapsed_s: f64 };
 
-pub const OperationError = struct {
-    code: enum { denied, invalid_request, unsupported, conflict, limit, cancelled, timeout, io },
-    message: []const u8,
-};
-pub const HostError = struct {
-    category: enum { not_found, permission, timeout, cancelled, conflict, unsupported, io },
-    retryable: bool,
-    message: []const u8,
-};
-
+// --- Guest-internal tool DTOs (implemented over host/fs@0.2.0) ---
 pub const ReadRequest = struct { path: []const u8, offset_line: u64, max_lines: u64, max_bytes: u64 };
 pub const ReadOutput = struct {
     content: []const u8,
@@ -132,19 +100,11 @@ pub const GlobRequest = struct {
     root: []const u8,
     pattern: []const u8,
     include_hidden: bool,
-    include_ignored: bool,
     include_directories: bool,
     max_results: u64,
 };
 pub const GlobEntry = struct { path: []const u8, kind: enum { file, directory, symlink } };
 pub const GlobOutput = struct { entries: []const GlobEntry, truncated: bool };
-pub const GlobScanReason = enum { entries, depth };
-pub const GlobScanIncomplete = struct { reason: GlobScanReason, limit: u32, observed: u32 };
-pub const ResolvedGlobOutput = struct {
-    entries: []const GlobEntry,
-    truncated: bool,
-    scan_incomplete: ?GlobScanIncomplete = null,
-};
 pub const GrepRequest = struct {
     root: []const u8,
     pattern: []const u8,
@@ -157,10 +117,22 @@ pub const GrepRequest = struct {
 pub const GrepMatch = struct { path: []const u8, line: u64, text: []const u8 };
 pub const GrepOutput = struct { matches: []const GrepMatch, truncated: bool };
 
-pub const ProcessHandle = struct { id: u64, pid: ?u32 };
-pub const ProcessSignal = enum { term, kill, int, hup, usr1, usr2 };
-pub const ExitStatus = struct { code: ?i32, signal: ?ProcessSignal };
-pub const ProcessState = union(enum) { running: void, exited: ExitStatus, failed: []const u8 };
-pub const ProcessStatus = struct { pid: ?u32, state: ProcessState, elapsed_s: f64 };
-pub const ShellRequest = struct { command: []const u8, cwd: ?[]const u8 };
-pub const ShellOutput = struct { stdout: []const u8, stderr: []const u8, truncated: bool };
+test "Coding host records preserve wasm32 canonical ABI layout" {
+    const expect = agent_abi.layout.expect;
+    try expect(FileKind, 1, 1);
+    try expect(FileMeta, 32, 8);
+    try expect(DirEntry, 12, 4);
+    try expect(FileHandle, 8, 8);
+    try expect(Result(FileMeta, HostError), 40, 8);
+    try expect(Result([]const DirEntry, HostError), 16, 4);
+    try expect(Result(FileHandle, HostError), 24, 8);
+    try expect(Result([]const u8, HostError), 16, 4);
+    try expect(Result(u32, HostError), 16, 4);
+    try expect(Result(void, HostError), 16, 4);
+    try expect(ProcessHandle, 16, 8);
+    try expect(ProcessStatus, 32, 8);
+    try expect(Result(ProcessHandle, HostError), 24, 8);
+    try expect(Result(ProcessStatus, HostError), 40, 8);
+    try expect(Result(?[]const u8, HostError), 16, 4);
+    try expect(ProcessSpec, 44, 4);
+}

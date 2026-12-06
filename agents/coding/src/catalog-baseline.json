@@ -4,20 +4,20 @@
     {
       "name": "plan",
       "description": "Inspect code and prepare an implementation plan.",
-      "prompt": "Inspect relevant files, identify constraints and explain a concrete plan. Use read and search tools. To save a plan, write a new .md file with Markdown body only and omit expected_version; Coding adds the plan metadata. To revise a plan from this Session, read its version and edit only its Markdown body. Request a mode switch before implementing changes; Runtime remains the permission authority.",
+      "prompt": "Inspect relevant files, identify constraints and explain a concrete plan. Use read and search tools. Save plans as Markdown with a version field in frontmatter. Coding refreshes the Session ID and edit time after a write or edit. Only replace a plan created by this Session. To revise a plan, pass its current file_hash as expected_hash to edit the Markdown body. Reread and review the file after a conflict. Request a mode switch before implementing changes. Runtime remains the permission authority.",
       "role": "main_agent"
     },
     {
       "name": "build",
       "description": "Implement and verify requested code changes.",
-      "prompt": "Implement the requested changes, preserve unrelated work and verify the result within the user's constraints. Read before editing, use scoped file version references, and report partial or uncertain effects without replaying mutations.",
+      "prompt": "Implement the requested changes, preserve unrelated work and verify the result within the user's constraints. Read before editing. Copy the target file_hash into expected_hash for edit or patch and into the matching path precondition for apply_patch. On conflict, reread and review before retrying, and report partial or uncertain effects without replaying mutations.",
       "role": "both"
     }
   ],
   "tools": [
     {
       "name": "read",
-      "description": "Read text with scoped file version references (fv_). The reference covers the full file, even for an empty page. Truncated output is incomplete; continue with next_line.",
+      "description": "Read UTF-8 text with a short SHA-256 file_hash for the entire file. If truncated, continue with next_line.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -56,7 +56,7 @@
     },
     {
       "name": "write",
-      "description": "Atomically create or replace a UTF-8 file under expected_version. Returns its new version reference and byte count; conflicts do not overwrite.",
+      "description": "Create or replace a file with UTF-8 content. In PLAN, write Markdown and include the document version in its frontmatter. Returns the final file_hash and byte count.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -70,11 +70,6 @@
             "type": "string",
             "maxLength": 1048576,
             "description": "Complete UTF-8 content, <=1048576 bytes, no NUL. Empty creates or truncates to an empty file; null is invalid."
-          },
-          "expected_version": {
-            "type": "string",
-            "pattern": "^(fv_([a-f0-9]{16}|[a-f0-9]{20}|[a-f0-9]{24})|[a-fA-F0-9]{64})$",
-            "description": "Use a reference from a read or committed receipt for this exact path (fv_ plus 16, 20 or 24 lowercase hex). Full SHA-256 is accepted for compatibility. Omission requires a missing file; a supplied version must match to replace; null is invalid."
           }
         },
         "required": [
@@ -86,7 +81,7 @@
     },
     {
       "name": "edit",
-      "description": "Atomically replace text in a versioned UTF-8 file. Returns the new version and byte count; incomplete reads, version conflicts or invalid matches leave it unchanged.",
+      "description": "Apply one literal replacement rule to a UTF-8 file when its contents match expected_hash. In PLAN, edit only the Markdown body of a plan owned by this Session. Returns the resulting file_hash and byte count.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -96,10 +91,10 @@
             "maxLength": 4096,
             "description": "Host file path, relative to its workspace root or absolute within it. Nonempty, <=4096 UTF-8 bytes, no NUL; null is invalid."
           },
-          "expected_version": {
+          "expected_hash": {
             "type": "string",
-            "pattern": "^(fv_([a-f0-9]{16}|[a-f0-9]{20}|[a-f0-9]{24})|[a-fA-F0-9]{64})$",
-            "description": "Use a scoped fv_ reference for this path, or a full SHA-256 for compatibility; null is invalid. The file must fit 10000 lines and 1048576 bytes."
+            "pattern": "^fv_[a-f0-9]{16}([a-f0-9]{4}){0,2}$",
+            "description": "Copy file_hash for this path from the last read or successful mutation. If the content changed, reread before retrying. The source file is limited to 10000 lines and 1 MiB."
           },
           "old_string": {
             "type": "string",
@@ -120,7 +115,7 @@
         },
         "required": [
           "path",
-          "expected_version",
+          "expected_hash",
           "old_string",
           "new_string"
         ],
@@ -129,7 +124,7 @@
     },
     {
       "name": "patch",
-      "description": "Atomically apply replacement objects to a versioned UTF-8 file, not a unified diff. All steps must validate before writing; returns the new version and byte count.",
+      "description": "Apply 1 to 64 literal replacement rules in order to one UTF-8 file when its contents match expected_hash. Every step must succeed before writing. Returns the resulting file_hash and byte count.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -139,10 +134,10 @@
             "maxLength": 4096,
             "description": "Host file path, relative to its workspace root or absolute within it. Nonempty, <=4096 UTF-8 bytes, no NUL; null is invalid."
           },
-          "expected_version": {
+          "expected_hash": {
             "type": "string",
-            "pattern": "^(fv_([a-f0-9]{16}|[a-f0-9]{20}|[a-f0-9]{24})|[a-fA-F0-9]{64})$",
-            "description": "Use a scoped fv_ reference for this path, or a full SHA-256 for compatibility; mismatch fails without writing. The original file must fit 10000 lines and 1048576 bytes; null is invalid."
+            "pattern": "^fv_[a-f0-9]{16}([a-f0-9]{4}){0,2}$",
+            "description": "Copy file_hash for this path from the last read or successful mutation. If the content changed, reread before retrying. The source file is limited to 10000 lines and 1 MiB."
           },
           "replacements": {
             "type": "array",
@@ -180,7 +175,7 @@
         },
         "required": [
           "path",
-          "expected_version",
+          "expected_hash",
           "replacements"
         ],
         "additionalProperties": false
@@ -188,7 +183,7 @@
     },
     {
       "name": "apply_patch",
-      "description": "Apply a bounded multi-file patch after whole-call preflight. Syntax: *** Begin Patch; *** Add File: path with +payload lines; *** Delete File: path; *** Update File: path optionally followed by *** Move to: destination, then @@ hunks with space=context, -=old, +=new lines; *** End Patch. Every header occupies its own LF-delimited line. Use \\ No newline at end of file after a payload line to omit its final LF. Hunks require exact unique nonempty source context; no fuzzy/numbered hunks. Pure move needs no hunks. At most 4300000 serialized argument bytes, 32 operations, 64 hunks/file, 1 MiB/file, 10000 source lines, 4 MiB patch text, 4 MiB total source and 4 MiB total result bytes. Every source requires a scoped fv_ version reference (full SHA-256 also accepted); every new destination requires missing and an existing parent directory (create parents explicitly before patching). Host/carrier refinements, including native remote 128 KiB request frames, may reject smaller patches during whole-call preflight. Unused/duplicate preconditions, path aliases/collisions and unsupported capabilities fail before mutations. Commits are sequential: receipts retain the committed prefix, failed/uncertain operation and not-started suffix. Never replay after uncertainty; no multi-file rollback guarantee.",
+      "description": "Apply a bounded multi-file patch after whole-call preflight. Syntax: *** Begin Patch; *** Add File: path with +payload lines; *** Delete File: path; *** Update File: path optionally followed by *** Move to: destination, then @@ hunks with space=context, -=old, +=new lines; *** End Patch. Every header occupies its own LF-delimited line. Use \\ No newline at end of file after a payload line to omit its final LF. Hunks require exact unique nonempty source context; no fuzzy/numbered hunks. Pure move needs no hunks. At most 4300000 serialized argument bytes, 32 operations, 64 hunks/file, 1 MiB/file, 10000 source lines, 4 MiB patch text, 4 MiB total source and 4 MiB total result bytes. Every existing source requires its latest short file_hash and every new destination requires the string missing and an existing parent directory. A move requires both entries. Host/carrier refinements, including native remote 128 KiB request frames, may reject smaller patches during whole-call preflight. Unused/duplicate preconditions, path aliases/collisions and unsupported capabilities fail before mutations. Commits are sequential: receipts retain the committed prefix, failed/uncertain operation and not-started suffix. Never replay after uncertainty; no multi-file rollback guarantee.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -205,7 +200,7 @@
             "description": "Exactly one explicit precondition per affected source or destination path; duplicate/unused entries fail before effects. null is invalid.",
             "items": {
               "type": "object",
-              "description": "An exact patch path and its expected existing version reference or missing destination state.",
+              "description": "A patch path and its short file hash or missing state.",
               "properties": {
                 "path": {
                   "type": "string",
@@ -214,29 +209,9 @@
                   "description": "Host file path, relative to its workspace root or absolute within it. Nonempty, <=4096 UTF-8 bytes, no NUL; null is invalid."
                 },
                 "expected": {
-                  "description": "Existing paths use {version: scoped fv_ reference}; new destinations use the string missing. null is invalid.",
-                  "oneOf": [
-                    {
-                      "type": "string",
-                      "enum": [
-                        "missing"
-                      ]
-                    },
-                    {
-                      "type": "object",
-                      "properties": {
-                        "version": {
-                          "type": "string",
-                          "pattern": "^(fv_([a-f0-9]{16}|[a-f0-9]{20}|[a-f0-9]{24})|[a-fA-F0-9]{64})$",
-                          "description": "Scoped fv_ reference for this exact path, or a full SHA-256 for compatibility; null is invalid."
-                        }
-                      },
-                      "required": [
-                        "version"
-                      ],
-                      "additionalProperties": false
-                    }
-                  ]
+                  "type": "string",
+                  "pattern": "^(missing|fv_[a-f0-9]{16}([a-f0-9]{4}){0,2})$",
+                  "description": "For an existing source, copy its file_hash. For an added file or move destination, use missing."
                 }
               },
               "required": [
@@ -279,7 +254,10 @@
           },
           "ignored_list": {
             "type": "array",
-            "items": { "type": "string", "minLength": 1 },
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
             "maxItems": 4096,
             "default": "{{var:glob_ignored}}",
             "description": "Concrete workspace-relative paths, not glob rules. A trailing slash excludes a directory subtree; other paths exclude exactly the named node. Omission uses the current visible glob_ignored State; an explicit list replaces it and [] disables filtering. If the default is unavailable or incomplete, supply an explicit list. Null is invalid. Host path restrictions still apply."
@@ -359,6 +337,176 @@
         ],
         "additionalProperties": false
       }
+    },
+    {
+      "name": "rg",
+      "description": "Search workspace text and file lists using native ripgrep (rg). Replaces grep when rg is executable on the Host; ignores user rc files (--no-config), disables ANSI colors, treats exit code 1 (no matches) as normal success with matched=false, and hands off >6 KiB or long searches as a ProcessJob.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "pattern": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "description": "Ripgrep regular expression or literal pattern (-e). Required unless output_mode is files."
+          },
+          "patterns": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1, "maxLength": 4096 },
+            "maxItems": 64,
+            "description": "Additional ripgrep -e patterns combined with OR."
+          },
+          "paths": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1, "maxLength": 4096 },
+            "maxItems": 256,
+            "description": "Workspace files or directories to search (defaults to ['.']). Always separated with --."
+          },
+          "cwd": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "description": "Host working directory relative to workspace root or absolute within it."
+          },
+          "yield_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 60000,
+            "default": 2000,
+            "description": "Initial wait in ms before ProcessJob handoff."
+          },
+          "output_mode": {
+            "type": "string",
+            "enum": ["content", "files_with_matches", "files_without_match", "count", "count_matches", "files", "json"],
+            "default": "content",
+            "description": "Ripgrep output format: line-numbered matches, file paths, counts, file listing (--files), or JSON lines (--json)."
+          },
+          "glob": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1, "maxLength": 1024 },
+            "maxItems": 128,
+            "description": "Ripgrep -g include/exclude globs (prefix ! to exclude)."
+          },
+          "iglob": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1, "maxLength": 1024 },
+            "maxItems": 128,
+            "description": "Case-insensitive ripgrep --iglob rules."
+          },
+          "type": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1, "maxLength": 64 },
+            "maxItems": 64,
+            "description": "Restrict search to ripgrep file types (-t, e.g. rust, ts, zig)."
+          },
+          "type_not": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1, "maxLength": 64 },
+            "maxItems": 64,
+            "description": "Exclude ripgrep file types (-T)."
+          },
+          "fixed_strings": { "type": "boolean", "default": false, "description": "Match pattern literally (-F)." },
+          "ignore_case": { "type": "boolean", "default": false, "description": "Case-insensitive search (-i)." },
+          "smart_case": { "type": "boolean", "default": false, "description": "Case-insensitive unless pattern has uppercase (-S)." },
+          "case_sensitive": { "type": "boolean", "default": false, "description": "Force case-sensitive search (-s)." },
+          "word_regexp": { "type": "boolean", "default": false, "description": "Whole-word matches (-w)." },
+          "line_regexp": { "type": "boolean", "default": false, "description": "Whole-line matches (-x)." },
+          "multiline": { "type": "boolean", "default": false, "description": "Enable multiline matching (-U)." },
+          "multiline_dotall": { "type": "boolean", "default": false, "description": "Let . match newlines in multiline mode." },
+          "pcre2": { "type": "boolean", "default": false, "description": "Use PCRE2 regex engine (-P) for lookaround/backreferences." },
+          "invert_match": { "type": "boolean", "default": false, "description": "Select non-matching lines (-v)." },
+          "replace": { "type": "string", "maxLength": 4096, "description": "Preview substitution in stdout (-r); never modifies files." },
+          "hidden": { "type": "boolean", "default": false, "description": "Search hidden files and directories (--hidden)." },
+          "no_ignore": { "type": "boolean", "default": false, "description": "Do not respect .gitignore/.ignore files (--no-ignore)." },
+          "no_ignore_vcs": { "type": "boolean", "default": false, "description": "Do not respect VCS ignore files (--no-ignore-vcs)." },
+          "follow": { "type": "boolean", "default": false, "description": "Follow symbolic links (-L)." },
+          "max_depth": { "type": "integer", "minimum": 1, "maximum": 256, "description": "Maximum directory traversal depth (--max-depth)." },
+          "max_filesize": { "type": "string", "minLength": 1, "maxLength": 16, "description": "Skip files larger than size (e.g. 512K, 2M)." },
+          "before_context": { "type": "integer", "minimum": 0, "maximum": 100, "description": "Leading context lines (-B)." },
+          "after_context": { "type": "integer", "minimum": 0, "maximum": 100, "description": "Trailing context lines (-A)." },
+          "context": { "type": "integer", "minimum": 0, "maximum": 100, "description": "Leading and trailing context lines (-C)." },
+          "only_matching": { "type": "boolean", "default": false, "description": "Print only matched substrings (-o)." },
+          "column": { "type": "boolean", "default": false, "description": "Include 1-based column numbers (--column)." },
+          "vimgrep": { "type": "boolean", "default": false, "description": "Format matches in vimgrep style (--vimgrep)." },
+          "max_count": { "type": "integer", "minimum": 1, "maximum": 10000, "description": "Cap matches per file (-m)." },
+          "max_columns": { "type": "integer", "minimum": 1, "maximum": 4096, "default": 500, "description": "Truncate longer lines (--max-columns)." },
+          "sort": { "type": "string", "enum": ["none", "path", "modified", "accessed", "created"], "description": "Sort results ascending (--sort)." },
+          "sort_reverse": { "type": "boolean", "default": false, "description": "Reverse sort order (--sortr) when sort is specified." },
+          "stats": { "type": "boolean", "default": false, "description": "Append search statistics (--stats)." }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "git",
+      "description": "Execute a structured Git subcommand directly on the Host without shell interpolation. Read-only inspection and list operations are permitted in plan mode; workspace mutations and remote operations follow mode permissions.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "command": {
+            "type": "string",
+            "enum": [
+              "status", "diff", "log", "show", "blame", "rev_parse", "ls_files",
+              "branch", "worktree", "stash", "tag", "remote",
+              "add", "restore", "commit", "switch", "merge", "rebase", "cherry_pick", "reset", "init",
+              "fetch", "pull", "push", "clone"
+            ],
+            "description": "Git subcommand name."
+          },
+          "operation": {
+            "type": "string",
+            "enum": ["list", "create", "rename", "delete", "add", "remove", "prune", "lock", "unlock", "push", "pop", "apply", "drop", "clear", "set_url"],
+            "description": "Required sub-operation for multi-action commands: branch (list|create|rename|delete), worktree (list|add|remove|prune|lock|unlock), stash (list|push|pop|apply|drop|clear), tag (list|create|delete), remote (list|add|remove|set_url)."
+          },
+          "cwd": { "type": "string", "minLength": 1, "maxLength": 4096, "description": "Host cwd relative to workspace root or absolute within it." },
+          "yield_ms": { "type": "integer", "minimum": 0, "maximum": 60000, "default": 5000, "description": "Initial wait in ms before ProcessJob handoff." },
+          "paths": { "type": "array", "items": { "type": "string", "minLength": 1, "maxLength": 4096 }, "maxItems": 256, "description": "Pathspecs always passed after --." },
+          "ref": { "type": "string", "minLength": 1, "maxLength": 512, "description": "Commit/branch/tag/tree ref (must not start with -)." },
+          "base": { "type": "string", "minLength": 1, "maxLength": 512, "description": "Diff base ref (must not start with -)." },
+          "target": { "type": "string", "minLength": 1, "maxLength": 512, "description": "Target ref or commit (must not start with -)." },
+          "branch": { "type": "string", "minLength": 1, "maxLength": 512, "description": "Branch name (must not start with -)." },
+          "new_name": { "type": "string", "minLength": 1, "maxLength": 512, "description": "New branch name for rename (must not start with -)." },
+          "start_point": { "type": "string", "minLength": 1, "maxLength": 512, "description": "Start point ref (must not start with -)." },
+          "remote": { "type": "string", "minLength": 1, "maxLength": 256, "description": "Remote name (must not start with -)." },
+          "url": { "type": "string", "minLength": 1, "maxLength": 2048, "description": "Remote or clone URL (must not start with -)." },
+          "path": { "type": "string", "minLength": 1, "maxLength": 4096, "description": "Worktree, init, clone destination, or blame file path (must not start with -)." },
+          "stash_ref": { "type": "string", "minLength": 1, "maxLength": 256, "description": "Stash ref such as stash@{0} (must not start with -)." },
+          "onto": { "type": "string", "minLength": 1, "maxLength": 512, "description": "Base ref for rebase --onto (must not start with -)." },
+          "line_range": { "type": "string", "minLength": 1, "maxLength": 64, "description": "Line range for blame (start or start,end)." },
+          "mode": { "type": "string", "minLength": 1, "maxLength": 64, "description": "Mode for reset (soft|mixed|hard) or rev_parse (top_level|git_dir|abbrev_ref|verify)." },
+          "message": { "type": "string", "minLength": 1, "maxLength": 65536, "description": "Commit, merge, tag, stash, or worktree lock message." },
+          "staged": { "type": "boolean", "default": false, "description": "Inspect or operate on index/staged changes." },
+          "stat": { "type": "boolean", "default": false, "description": "Show diffstat summary." },
+          "name_only": { "type": "boolean", "default": false, "description": "Show only changed file names." },
+          "name_status": { "type": "boolean", "default": false, "description": "Show changed file names and status codes." },
+          "oneline": { "type": "boolean", "default": false, "description": "Format log entries on one line." },
+          "graph": { "type": "boolean", "default": false, "description": "Draw commit graph in log output." },
+          "all": { "type": "boolean", "default": false, "description": "Include all refs or all tracked changes depending on command." },
+          "amend": { "type": "boolean", "default": false, "description": "Amend the tip commit (uses --no-edit when message is omitted)." },
+          "detach": { "type": "boolean", "default": false, "description": "Detach HEAD in switch or worktree add." },
+          "create_branch": { "type": "boolean", "default": false, "description": "Create a new branch during switch or worktree add." },
+          "track": { "type": "boolean", "default": false, "description": "Include branch tracking info in status." },
+          "force": { "type": "boolean", "default": false, "description": "Force operation (uses --force-with-lease on push)." },
+          "tags": { "type": "boolean", "default": false, "description": "Include tags on fetch or push." },
+          "prune": { "type": "boolean", "default": false, "description": "Prune deleted remote-tracking refs on fetch." },
+          "include_untracked": { "type": "boolean", "default": false, "description": "Include untracked files in status, ls_files, or stash push." },
+          "short": { "type": "boolean", "default": false, "description": "Short status format." },
+          "porcelain": { "type": "boolean", "default": false, "description": "Machine-readable status --porcelain=v1 output." },
+          "no_ff": { "type": "boolean", "default": false, "description": "Create merge commit even when fast-forward is possible." },
+          "squash": { "type": "boolean", "default": false, "description": "Squash commits during merge." },
+          "abort": { "type": "boolean", "default": false, "description": "Abort in-progress merge, rebase, or cherry_pick." },
+          "continue": { "type": "boolean", "default": false, "description": "Continue in-progress merge, rebase, or cherry_pick." },
+          "annotated": { "type": "boolean", "default": false, "description": "Create an annotated tag." },
+          "ff_only": { "type": "boolean", "default": false, "description": "Require fast-forward on pull." },
+          "rebase": { "type": "boolean", "default": false, "description": "Rebase on pull." },
+          "set_upstream": { "type": "boolean", "default": false, "description": "Pass --set-upstream on push." },
+          "context_lines": { "type": "integer", "minimum": 0, "maximum": 1000, "description": "Number of unified diff context lines." },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 1000, "default": 20, "description": "Max commits returned by log." },
+          "depth": { "type": "integer", "minimum": 1, "maximum": 10000, "description": "Shallow history depth for fetch or clone." }
+        },
+        "required": ["command"],
+        "additionalProperties": false
+      }
     }
   ],
   "variables": {
@@ -376,7 +524,7 @@
     "hints": [
       {
         "name": "bounded_tools",
-        "description": "Prefer read/glob/grep for inspection and edit/patch for literal changes. Continue truncated output explicitly. All paths and process execution are interpreted by the configured Host. Runtime can deny any operation."
+        "description": "Prefer read/glob and rg or grep for inspection, git for repository workflows, and edit/patch for literal changes. Continue truncated output explicitly. All paths and process execution are interpreted by the configured Host. Runtime can deny any operation."
       }
     ]
   },

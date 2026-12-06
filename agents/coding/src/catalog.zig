@@ -34,7 +34,7 @@ pub const HostInfo = struct {
     }
 
     pub fn shellName(self: HostInfo) ?[]const u8 {
-        if (!self.linked("shell") or !self.linked("process")) return null;
+        if (!self.linked("process")) return null;
         const name = switch (self.os_family) {
             .windows => "pwsh",
             .unix => "bash",
@@ -46,19 +46,20 @@ pub const HostInfo = struct {
         }
         // Keep the removed tool name reserved so a Host shell cannot reintroduce it.
         // The Runtime independently reserves built-in names.
-        const reserved = [_][]const u8{ "read", "read_image", "write", "edit", "patch", "apply_patch", "switch_mode", "glob", "grep", "job", "delegate", "sleep", "expand" };
+        const reserved = [_][]const u8{ "read", "read_image", "write", "edit", "patch", "apply_patch", "switch_mode", "glob", "grep", "rg", "git", "job", "delegate", "sleep", "expand" };
         for (reserved) |collision| if (eq(name, collision)) return null;
         return name;
     }
 
     pub fn offers(self: HostInfo, name: []const u8) bool {
-        if (eq(name, "read") or eq(name, "write") or eq(name, "edit") or eq(name, "patch") or eq(name, "apply_patch")) {
-            if (!self.linked("file_versions_v1")) return false;
-        }
-        if (eq(name, "edit") or eq(name, "patch")) return self.linked("read") and self.linked("write");
-        if (eq(name, "apply_patch")) return self.linked("read") and self.linked("file_mutation");
-        const ordinary = [_][]const u8{ "read", "write", "glob", "grep" };
-        for (ordinary) |tool| if (eq(name, tool)) return self.linked(tool);
+        const fs_read = self.linked("filesystem.stat") and self.linked("filesystem.open") and self.linked("filesystem.read") and self.linked("filesystem.close");
+        const fs_write = fs_read and self.linked("filesystem.atomic-write");
+        if (eq(name, "read")) return fs_read;
+        if (eq(name, "glob")) return self.linked("filesystem.list");
+        if (eq(name, "grep")) return self.linked("filesystem.list") and fs_read;
+        if (eq(name, "rg") or eq(name, "git")) return self.linked("process");
+        if (eq(name, "write") or eq(name, "edit") or eq(name, "patch")) return fs_write;
+        if (eq(name, "apply_patch")) return fs_write and self.linked("filesystem.remove") and self.linked("filesystem.rename");
         return if (self.shellName()) |shell| eq(shell, name) else false;
     }
 };
@@ -67,13 +68,8 @@ fn eq(a: []const u8, b: []const u8) bool {
     return std.mem.eql(u8, a, b);
 }
 
-pub fn checkedHost(scratch: Allocator, input: []const u8, canonical: []const u8) !HostInfo {
-    const supplied = try std.json.parseFromSliceLeaky(HostInfo, scratch, input, .{});
-    const imported = try std.json.parseFromSliceLeaky(HostInfo, scratch, canonical, .{});
-    const a = try std.json.stringifyAlloc(scratch, supplied, .{});
-    const b = try std.json.stringifyAlloc(scratch, imported, .{});
-    if (!eq(a, b)) return error.HostInfoMismatch;
-    return supplied;
+pub fn parseHost(scratch: Allocator, canonical: []const u8) !HostInfo {
+    return try std.json.parseFromSliceLeaky(HostInfo, scratch, canonical, .{});
 }
 
 const Tool = struct { name: []const u8, description: []const u8, parameters: Value };
@@ -100,9 +96,32 @@ const Permission = struct {
 };
 // Core anchors argument regexes to the full input string.
 const markdown = [_]Predicate{.{ .pointer = "/path", .matcher = .{ .kind = .regex, .value = "(?s:.*)\\.md" } }};
-// Predicates see strings only. The schema rejects other types; the guest also
-// rejects a supplied expected_version in the actual resolved write arguments.
-const version_present = [_]Predicate{.{ .pointer = "/expected_version", .matcher = .{ .kind = .regex, .value = "(?s:.*)" } }};
+const git_plan_read_cmds = [_]Predicate{.{ .pointer = "/command", .matcher = .{ .kind = .regex, .value = "status|diff|log|show|blame|rev_parse|ls_files" } }};
+const git_list_cmds = [_]Predicate{
+    .{ .pointer = "/command", .matcher = .{ .kind = .regex, .value = "branch|worktree|tag|stash|remote" } },
+    .{ .pointer = "/operation", .matcher = .{ .kind = .exact, .value = "list" } },
+};
+const git_build_allow_cmds = [_]Predicate{.{ .pointer = "/command", .matcher = .{ .kind = .regex, .value = "status|diff|log|show|blame|rev_parse|ls_files|add|restore|commit|switch|merge|cherry_pick|fetch" } }};
+const git_build_branch = [_]Predicate{
+    .{ .pointer = "/command", .matcher = .{ .kind = .exact, .value = "branch" } },
+    .{ .pointer = "/operation", .matcher = .{ .kind = .regex, .value = "list|create|rename" } },
+};
+const git_build_worktree = [_]Predicate{
+    .{ .pointer = "/command", .matcher = .{ .kind = .exact, .value = "worktree" } },
+    .{ .pointer = "/operation", .matcher = .{ .kind = .regex, .value = "list|add|lock|unlock" } },
+};
+const git_build_stash = [_]Predicate{
+    .{ .pointer = "/command", .matcher = .{ .kind = .exact, .value = "stash" } },
+    .{ .pointer = "/operation", .matcher = .{ .kind = .regex, .value = "list|push|pop|apply" } },
+};
+const git_build_tag = [_]Predicate{
+    .{ .pointer = "/command", .matcher = .{ .kind = .exact, .value = "tag" } },
+    .{ .pointer = "/operation", .matcher = .{ .kind = .regex, .value = "list|create" } },
+};
+const git_build_remote = [_]Predicate{
+    .{ .pointer = "/command", .matcher = .{ .kind = .exact, .value = "remote" } },
+    .{ .pointer = "/operation", .matcher = .{ .kind = .exact, .value = "list" } },
+};
 const Mode = struct {
     name: []const u8,
     description: []const u8,
@@ -135,30 +154,57 @@ pub fn describe(scratch: Allocator, host: HostInfo) ![]const u8 {
     }
     const modes = try scratch.alloc(Mode, base.modes.len);
     for (base.modes, modes) |mode, *out| {
-        var permissions = try std.ArrayList(Permission).initCapacity(scratch, tools.items.len + 3);
+        var permissions = try std.ArrayList(Permission).initCapacity(scratch, tools.items.len + 12);
         for (tools.items) |tool| {
             const name = tool.name;
-            const read_only = eq(name, "read") or eq(name, "glob") or eq(name, "grep");
-            const actual_shell = if (shell) |actual| eq(name, actual) else false;
             const plan_mode = eq(mode.name, "plan");
+            if (eq(name, "git")) {
+                var base_rule: Permission = .{
+                    .agent = base.name,
+                    .mode = mode.name,
+                    .tool = .{ .kind = .exact, .value = "git" },
+                    .action = if (plan_mode) .deny else .ask,
+                };
+                permissions.appendAssumeCapacity(base_rule);
+                // Core evaluates last match first, keeping fallback deny/ask above.
+                if (plan_mode) {
+                    base_rule.action = .allow;
+                    base_rule.args = &git_plan_read_cmds;
+                    permissions.appendAssumeCapacity(base_rule);
+                    base_rule.args = &git_list_cmds;
+                    permissions.appendAssumeCapacity(base_rule);
+                } else {
+                    base_rule.action = .allow;
+                    base_rule.args = &git_build_allow_cmds;
+                    permissions.appendAssumeCapacity(base_rule);
+                    base_rule.args = &git_build_branch;
+                    permissions.appendAssumeCapacity(base_rule);
+                    base_rule.args = &git_build_worktree;
+                    permissions.appendAssumeCapacity(base_rule);
+                    base_rule.args = &git_build_stash;
+                    permissions.appendAssumeCapacity(base_rule);
+                    base_rule.args = &git_build_tag;
+                    permissions.appendAssumeCapacity(base_rule);
+                    base_rule.args = &git_build_remote;
+                    permissions.appendAssumeCapacity(base_rule);
+                }
+                continue;
+            }
+            const read_only = eq(name, "read") or eq(name, "glob") or eq(name, "grep") or eq(name, "rg");
+            const workspace_write = eq(name, "write") or eq(name, "edit") or eq(name, "patch") or eq(name, "apply_patch");
+            const actual_shell = if (shell) |actual| eq(name, actual) else false;
             var rule: Permission = .{
                 .agent = base.name,
                 .mode = mode.name,
                 .tool = .{ .kind = .exact, .value = name },
-                .action = if (read_only) .allow else if (actual_shell or !plan_mode or eq(name, "patch")) .ask else .deny,
+                .action = if (read_only or (!plan_mode and workspace_write)) .allow else if (actual_shell or !plan_mode or eq(name, "patch")) .ask else .deny,
             };
             permissions.appendAssumeCapacity(rule);
-            // Core evaluates last match first: deny a versioned write before
-            // allowing Markdown paths, with the unconditional deny as fallback.
+            // Core evaluates last match first, with the deny as fallback.
             if (plan_mode and (eq(name, "write") or eq(name, "edit"))) {
                 rule.action = .allow;
                 rule.args = &markdown;
                 permissions.appendAssumeCapacity(rule);
-                if (eq(name, "write")) {
-                    rule.action = .deny;
-                    rule.args = &version_present;
-                    permissions.appendAssumeCapacity(rule);
-                }
             }
         }
         out.* = .{ .name = mode.name, .description = mode.description, .prompt = mode.prompt, .role = mode.role, .permissions = permissions.items };

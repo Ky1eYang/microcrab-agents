@@ -5,11 +5,11 @@ buildable Agent packages and shared ABI tooling.
 
 The [Coding Agent](<agents/coding/>) provides Host-scoped coding tools,
 PLAN/BUILD policies, and buffered shell execution. The opt-in
-[Browser Agent](<agents/browser/README.md>) observes an explicitly supplied
+[Browser Use Agent](<agents/browser-use/README.md>) observes an explicitly supplied
 browser over the selected native Bridge, without controlling its lifecycle.
 Building this repository does not select or install an Agent in MicroCrab.
 [MicroCrab Core](https://github.com/Ky1eYang/microcrab-core) owns the Runtime and
-still supplies its Rust Coding and Universal implementations.
+the Rust Universal Agent.
 
 ## Build and test
 
@@ -21,7 +21,7 @@ repository root:
 zig fmt --check build.zig build.zig.zon agents shared
 zig build test
 zig build test-wasm
-zig build check-vendored-component
+zig build check-vendored-component -Dprocess-aux=/path/to/process.component.wasm -Dfs-lister-aux=/path/to/fs-lister.component.wasm
 ```
 
 Or invoke the same Coding package directly from a full clone:
@@ -29,7 +29,7 @@ Or invoke the same Coding package directly from a full clone:
 ```sh
 cd agents/coding
 zig build test
-zig build check-vendored-component
+zig build check-vendored-component -Dprocess-aux=/path/to/process.component.wasm -Dfs-lister-aux=/path/to/fs-lister.component.wasm
 ```
 
 Each Agent owns its `build.zig.zon`, guest code, tests and WIT world. The
@@ -37,8 +37,8 @@ repository root aggregates builds; `shared/` contains common ABI memory code.
 Package-directory builds intentionally use local dependencies in the same
 checkout; a detached Agent subdirectory is not a self-contained distribution.
 The unsuffixed root steps above remain Coding-only. See the
-[Browser verification commands](<agents/browser/README.md#L9-L24>) for the
-explicit Browser test, check, and component steps.
+[Browser Use verification commands](<agents/browser-use/README.md#L9-L24>) for the
+explicit Browser Use test, check, and component steps.
 
 ## Verify against Core and produce a Component
 
@@ -47,9 +47,9 @@ Use a Core checkout matching the target Server. At the repository root or in
 
 ```sh
 zig build check-wit -Dcore=/path/to/microcrab-core
-zig build test-coding-abi -Dcore=/path/to/microcrab-core
-zig build check-component -Dcore=/path/to/microcrab-core
-zig build component -Dcore=/path/to/microcrab-core
+zig build test-coding-abi
+zig build check-component -Dcore=/path/to/microcrab-core -Dprocess-aux=/path/to/process.component.wasm -Dfs-lister-aux=/path/to/fs-lister.component.wasm
+zig build component -Dcore=/path/to/microcrab-core -Dprocess-aux=/path/to/process.component.wasm -Dfs-lister-aux=/path/to/fs-lister.component.wasm
 ```
 
 The resulting `zig-out/coding.component.wasm` (or the file under `--prefix`)
@@ -57,22 +57,35 @@ is an entryless `wasm32-freestanding` component built with `ReleaseSmall`.
 Component verification includes validation and WIT world conformance. The
 vendored-WIT check requires no Core checkout but does not certify compatibility
 with Core; neither a WIT check nor a Node.js witness replaces a Runtime test.
-The [isolated Core probe](agents/coding/tools/test-core-abi.sh) additionally
-exercises discovery, Host confinement and buffered lifecycle through the real
-Runtime. See [ABI notes](docs/zig-coding-abi.md) for ownership and test guidance.
+Standalone CI validates the Coding and Browser Use inner Components against
+vendored WIT and exercises the compiled guests with synthetic Host and Session
+imports. The integration checkout supplies the real auxiliary Components for
+outer-world verification with `cargo xtask wasm zig-agents -p coding` and
+`cargo xtask wasm zig-agents -p browser-use`. Runtime acceptance exercises the
+composed Components through Core. See the [ABI notes](docs/zig-coding-abi.md).
 
 ## Runtime selection
 
 Select the Zig Component explicitly in a compatible Server catalog. Existing
 Sessions retain their exact Component and discovery pins; keep original bytes
-where historical restores are required. Do not overwrite a pinned Rust Agent
-with this file. In PLAN, `write` can create a missing lowercase `.md` without
-an `expected_version`; it derives the title and description from the body and
-sets the admitted Session ID and UTC edit time. `edit` checks that header and
-the same Session ID, changes the body under the normal version check, and
-refreshes the edit time. The header is not a provenance signature. The linked
-shell and single-file `patch` default to Ask in PLAN; `apply_patch` is denied.
-BUILD and Host restrictions are unchanged. Default promotion requires separate
+where historical restores are required. In BUILD, `write` creates or replaces a
+file and `edit` replaces literal text when `expected_hash` matches the full file.
+Copy the short `file_hash` returned by `read` or a successful mutation into
+`expected_hash` for `edit` or `patch`. The hash is the `fv_` prefix followed by
+the start of the file's SHA-256. A changed file requires a reread. For
+`apply_patch`, use one `{path, expected}` entry per affected path. Supply the
+file hash for existing sources and `missing` for new or move destinations.
+
+In PLAN,
+both tools accept lowercase `.md` paths. `write` can create a plan and can
+replace an existing plan when its recorded owner matches the admitted Session
+and the invocation timestamp is strictly newer. `edit` replaces text in the
+body of a plan owned by the same Session. Coding first writes the content and
+then refreshes `session_id` and `edited_at_unix_ms` using an exact Host revision
+check. The author controls all other frontmatter, including `version`. A failed
+refresh can leave content written without ownership metadata. The linked shell
+and single-file `patch` default to Ask in PLAN, and `apply_patch` is denied.
+Host permissions apply in both modes. Default promotion requires separate
 Runtime/Server acceptance.
 
 ## Contributing and license

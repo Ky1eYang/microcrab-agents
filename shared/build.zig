@@ -9,8 +9,9 @@ comptime {
 pub fn build(b: *std.Build) void {
     const wasm_source = b.path("src/wasm_abi.zig");
     _ = b.addModule("wasm_abi", .{ .root_source_file = wasm_source });
+    _ = b.addModule("agent_abi", .{ .root_source_file = b.path("src/root.zig") });
 
-    const tests = b.step("test", "Run native ABI memory tests (default)");
+    const tests = b.step("test", "Run native ABI memory and layout tests (default)");
     b.default_step = tests;
     const memory_tests = b.addTest(.{
         .root_source_file = b.path("src/abi_memory.zig"),
@@ -18,6 +19,18 @@ pub fn build(b: *std.Build) void {
         .optimize = .Debug,
     });
     tests.dependOn(&b.addRunArtifact(memory_tests).step);
+    const layout_tests = b.addTest(.{
+        .root_source_file = b.path("src/layout.zig"),
+        .target = b.host,
+        .optimize = .Debug,
+    });
+    tests.dependOn(&b.addRunArtifact(layout_tests).step);
+    const async_abi_tests = b.addTest(.{
+        .root_source_file = b.path("src/async_abi.zig"),
+        .target = b.host,
+        .optimize = .Debug,
+    });
+    tests.dependOn(&b.addRunArtifact(async_abi_tests).step);
 
     const abi = b.addExecutable(.{
         .name = "abi-memory",

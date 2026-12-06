@@ -2,6 +2,8 @@
 //! resolve path aliases, reserve evidence, or perform a file mutation.
 const std = @import("std");
 const abi = @import("coding_abi");
+const fs_tools = @import("fs_tools.zig");
+const mutation = @import("mutation.zig");
 const t = abi.types;
 const Allocator = std.mem.Allocator;
 const eq = std.mem.eql;
@@ -18,25 +20,42 @@ const max_preconditions = 2 * operations;
 pub const Result = t.Result([]const u8, t.ToolFailure);
 
 const ImportedHost = struct {
-    fn read(_: @This(), scratch: Allocator, request: t.ReadRequest) t.Result(t.ReadOutput, t.OperationError) {
-        return switch (abi.host.file_versions.read(scratch, request)) {
-            .ok => |observed| .{ .ok = observed.page },
-            .err => |err| .{ .err = err },
-        };
-    }
-    fn preflight(_: @This(), scratch: Allocator, requests: []const t.FileMutation) t.Result([]const t.FileMutation, t.OperationError) {
-        return abi.host.file_versions.preflight(scratch, requests);
-    }
-    fn capture(_: @This(), scratch: Allocator, path: []const u8, max_bytes: u64) t.Result(void, t.OperationError) {
-        return abi.host.cache_points.capture(scratch, path, max_bytes);
-    }
-    fn mutate(_: @This(), scratch: Allocator, request: t.FileMutation) t.Result(t.MutationOutput, t.OperationError) {
-        return abi.host.file_versions.mutate(scratch, request);
-    }
+    fs: @TypeOf(abi.host.fs) = abi.host.fs,
 };
 
 pub fn invoke(scratch: Allocator, arguments: []const u8) Result {
     return invokeWith(scratch, arguments, ImportedHost{});
+}
+
+/// Recompute the expected forward result bytes for one entry from the original
+/// `apply_patch` `arguments_json` using the canonical grammar and hunk matcher.
+pub fn replayEntryContent(
+    scratch: Allocator,
+    arguments_json: []const u8,
+    entry_index: usize,
+    original_content: ?[]const u8,
+) ![]const u8 {
+    var dummy_err: t.OperationError = undefined;
+    const p: Planner = .{ .scratch = scratch, .failure = &dummy_err };
+    const args = try std.json.parseFromSliceLeaky(Arguments, scratch, arguments_json, .{});
+    const entries = p.grammar(args.patch.value) catch return error.ReplayPatchFailed;
+    if (entry_index >= entries.len) return error.ReplayPatchFailed;
+    var matcher: Matcher = .{ .prefix = std.ArrayList(u32).init(scratch) };
+    defer matcher.prefix.deinit();
+    const entry = entries.constSlice()[entry_index];
+    return switch (entry.change) {
+        .add => |content| content,
+        .update => |update| blk: {
+            const orig = original_content orelse return error.ReplayPatchFailed;
+            var buffer = std.ArrayList(u8).init(scratch);
+            try buffer.appendSlice(orig);
+            for (update.hunks) |h| {
+                if (try matcher.replace(&buffer, h)) |_| return error.ReplayPatchFailed;
+            }
+            break :blk try buffer.toOwnedSlice();
+        },
+        .delete => return error.ReplayPatchFailed,
+    };
 }
 
 /// The adapter uses the same requests and tagged replies as `abi.host`. Use an
@@ -80,13 +99,8 @@ const Expected = union(enum) {
     version: JsonString,
 
     pub fn jsonParse(allocator: Allocator, source: anytype, options: std.json.ParseOptions) !Expected {
-        if (try source.peekNextTokenType() == .string) {
-            const tag = try std.json.innerParse(JsonString, allocator, source, options);
-            if (!eq(u8, tag.value, "missing")) return error.UnexpectedToken;
-            return .missing;
-        }
-        const Version = struct { version: JsonString };
-        return .{ .version = (try std.json.innerParse(Version, allocator, source, options)).version };
+        const supplied = try std.json.innerParse(JsonString, allocator, source, options);
+        return if (eq(u8, supplied.value, "missing")) .missing else .{ .version = supplied };
     }
 };
 const Precondition = struct { path: JsonString, expected: Expected };
@@ -243,26 +257,16 @@ const Planner = struct {
     fn existing(self: Planner, host: anytype, path: []const u8, expected: Expected, total: *usize) Error!struct { content: []const u8, version: []const u8 } {
         const version = switch (expected) {
             .version => |s| s.value,
-            .missing => return self.invalidFmt("existing source {s} requires a version precondition", .{path}),
+            .missing => return self.invalidFmt("existing source {s} requires a file hash", .{path}),
         };
-        const read = try self.unwrap(t.ReadOutput, host.read(self.scratch, .{
-            .path = path,
-            .offset_line = 1,
-            .max_lines = max_lines,
-            .max_bytes = file_bytes,
-        }));
-        if (read.truncated or read.next_line != null or read.start_line != 1 or
-            read.content.len > file_bytes or lineCount(read.content) > max_lines)
-        {
-            return self.invalidFmt("{s}: source requires a complete read within 10000 lines / 1048576 bytes", .{path});
-        }
-        if (!std.ascii.eqlIgnoreCase(read.version, version)) return self.reject(.{
+        const read = try self.unwrap(fs_tools.ReadResult, try fs_tools.readFileCompleteText(self.scratch, host.fs, path));
+        if (!fs_tools.matchesExpectedHash(read.version, version)) return self.reject(.{
             .code = .conflict,
             .message = try std.fmt.allocPrint(self.scratch, "{s}: stale source version; reread before applying patch", .{path}),
         });
         total.* += read.content.len;
         if (total.* > total_bytes) return self.invalid("aggregate source bytes exceed 4194304");
-        return .{ .content = read.content, .version = try std.ascii.allocLowerString(self.scratch, version) };
+        return .{ .content = read.content, .version = read.version };
     }
 };
 
@@ -356,9 +360,21 @@ const Matcher = struct {
 const PreconditionEntry = struct { expected: Expected, used: bool = false };
 const LineCounts = struct { before_lines: usize = 0, after_lines: usize = 0 };
 
+fn hasField(comptime T: type, comptime field_name: []const u8) bool {
+    const info = @typeInfo(T);
+    const base = if (info == .Pointer) info.Pointer.child else T;
+    return @typeInfo(base) == .Struct and @hasField(base, field_name);
+}
+
 fn run(scratch: Allocator, arguments: []const u8, host: anytype, failure: *t.OperationError) Error![]const u8 {
     const p: Planner = .{ .scratch = scratch, .failure = failure };
     if (arguments.len > argument_bytes) return p.invalid("argument byte limit exceeded");
+    const has_session = comptime (@TypeOf(host) == ImportedHost or hasField(@TypeOf(host), "session"));
+    const bridge = if (comptime hasField(@TypeOf(host), "session")) host.session else mutation.LiveSession{};
+    const mctx: ?mutation.SessionContext = if (comptime has_session)
+        try p.unwrap(?mutation.SessionContext, mutation.probeSession(scratch, bridge))
+    else
+        null;
     const args = std.json.parseFromSliceLeaky(Arguments, scratch, arguments, .{}) catch |err| return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         // No numeric fields are parsed; Overflow denotes the bounded list.
@@ -373,8 +389,7 @@ fn run(scratch: Allocator, arguments: []const u8, host: anytype, failure: *t.Ope
         try p.text(item.path.value, 4096, true);
         if (item.expected == .version) {
             const version = item.expected.version.value;
-            if (version.len != 64) return p.invalid("expected_version must be a SHA-256 hex digest");
-            for (version) |c| if (!std.ascii.isHex(c)) return p.invalid("expected_version must be a SHA-256 hex digest");
+            if (!fs_tools.validExpectedHash(version)) return p.invalid("expected file hash must resolve to a SHA-256 digest");
         }
         const found = try table.getOrPut(scratch, item.path.value);
         if (found.found_existing) return p.invalid("duplicate precondition path");
@@ -384,6 +399,9 @@ fn run(scratch: Allocator, arguments: []const u8, host: anytype, failure: *t.Ope
     var requests: [operations]t.FileMutation = undefined;
     var unchanged = [_]bool{false} ** operations;
     var counts = [_]LineCounts{.{}} ** operations;
+    var before_contents = [_]?[]const u8{null} ** operations;
+    var before_hashes = [_]?[]const u8{null} ** operations;
+    var after_hashes = [_]?[]const u8{null} ** operations;
     var source_bytes: usize = 0;
     var result_bytes: usize = 0;
     var used: usize = 0;
@@ -400,11 +418,14 @@ fn run(scratch: Allocator, arguments: []const u8, host: anytype, failure: *t.Ope
                 try p.text(content, file_bytes, false);
                 result_bytes += content.len;
                 counts[index].after_lines = lineCount(content);
+                after_hashes[index] = try mutation.sha256Hex(scratch, content);
                 break :blk .{ .write = .{ .path = entry.path, .content = content, .precondition = .missing } };
             },
             .delete => blk: {
                 const original = try p.existing(host, entry.path, condition.expected, &source_bytes);
                 counts[index].before_lines = lineCount(original.content);
+                before_contents[index] = original.content;
+                before_hashes[index] = original.version;
                 break :blk .{ .delete = .{ .path = entry.path, .expected_version = original.version } };
             },
             .update => |update| blk: {
@@ -423,6 +444,9 @@ fn run(scratch: Allocator, arguments: []const u8, host: anytype, failure: *t.Ope
                 try p.text(content, file_bytes, false);
                 counts[index] = .{ .before_lines = lineCount(original.content), .after_lines = lineCount(content) };
                 result_bytes += content.len;
+                before_contents[index] = original.content;
+                before_hashes[index] = original.version;
+                after_hashes[index] = try mutation.sha256Hex(scratch, content);
                 if (update.destination) |destination| {
                     const target = table.getPtr(destination) orelse return p.invalid("move destination requires its own missing precondition");
                     if (target.used) return p.invalid("move destination collides with another patch path");
@@ -444,31 +468,173 @@ fn run(scratch: Allocator, arguments: []const u8, host: anytype, failure: *t.Ope
     }
     if (used != table.count()) return p.invalid("unused precondition entries are not allowed");
 
-    const normalized = try p.unwrap([]const t.FileMutation, host.preflight(scratch, requests[0..entries.len]));
-    if (normalized.len != entries.len) return p.invalid("Host preflight changed operation count");
-    for (normalized, unchanged[0..normalized.len]) |request, noop| {
-        if (!noop) {
-            const paths = mutationPaths(request);
-            for (paths.constSlice()) |path| try p.unwrap(void, host.capture(scratch, path, file_bytes));
+    const normalized = try scratch.dupe(t.FileMutation, requests[0..entries.len]);
+    var seen_paths: std.StringHashMapUnmanaged(void) = .{};
+    for (normalized) |*req| {
+        switch (req.*) {
+            .write => |*w| {
+                w.path = try fs_tools.normalizeSlashPath(scratch, w.path);
+                if ((try seen_paths.getOrPut(scratch, w.path)).found_existing) {
+                    return p.reject(.{ .code = .conflict, .message = "alias collision" });
+                }
+            },
+            .delete => |*d| {
+                d.path = try fs_tools.normalizeSlashPath(scratch, d.path);
+                if ((try seen_paths.getOrPut(scratch, d.path)).found_existing) {
+                    return p.reject(.{ .code = .conflict, .message = "alias collision" });
+                }
+            },
+            .move => |*m| {
+                m.path = try fs_tools.normalizeSlashPath(scratch, m.path);
+                if ((try seen_paths.getOrPut(scratch, m.path)).found_existing) {
+                    return p.reject(.{ .code = .conflict, .message = "alias collision" });
+                }
+                m.destination = try fs_tools.normalizeSlashPath(scratch, m.destination);
+                if ((try seen_paths.getOrPut(scratch, m.destination)).found_existing) {
+                    return p.reject(.{ .code = .conflict, .message = "alias collision" });
+                }
+            },
+        }
+    }
+
+    var intent_paths = std.ArrayList([]const u8).init(scratch);
+    var pre_leaves = std.ArrayList(mutation.ControlledEntry).init(scratch);
+    var pre_evidence = std.ArrayList(t.EvidenceRef).init(scratch);
+    var op_before_blobs = [_]?t.EvidenceRef{null} ** operations;
+    var op_inverse_spans = [_]?mutation.InverseSpan{null} ** operations;
+    var intent_before_sha: ?[]const u8 = null;
+    var batch_before_root: ?[]const u8 = null;
+
+    if (mctx) |ctx| {
+        for (normalized, unchanged[0..normalized.len], 0..) |*request, noop, idx| {
+            if (noop) continue;
+            switch (request.*) {
+                .write => |*w| {
+                    const obs = try p.unwrap(mutation.ObservedPath, mutation.observePath(scratch, bridge, w.path));
+                    w.path = obs.path;
+                    switch (w.precondition) {
+                        .missing => {
+                            if (obs.exists) return p.reject(.{ .code = .conflict, .message = try std.fmt.allocPrint(scratch, "{s}: target already exists", .{w.path}) });
+                            try intent_paths.append(obs.path);
+                            try pre_leaves.append(.{ .path = obs.path, .version = null });
+                        },
+                        .version => |v| {
+                            if (!obs.exists or obs.version == null or !std.ascii.eqlIgnoreCase(obs.version.?, v)) {
+                                return p.reject(.{ .code = .conflict, .message = try std.fmt.allocPrint(scratch, "{s}: stale source version", .{w.path}) });
+                            }
+                            try intent_paths.append(obs.path);
+                            try pre_leaves.append(.{ .path = obs.path, .version = obs.version.? });
+                        },
+                    }
+                },
+                .delete => |*d| {
+                    const obs = try p.unwrap(mutation.ObservedPath, mutation.observePath(scratch, bridge, d.path));
+                    d.path = obs.path;
+                    if (!obs.exists or obs.version == null or !std.ascii.eqlIgnoreCase(obs.version.?, d.expected_version)) {
+                        return p.reject(.{ .code = .conflict, .message = try std.fmt.allocPrint(scratch, "{s}: stale delete target", .{d.path}) });
+                    }
+                    try intent_paths.append(obs.path);
+                    try pre_leaves.append(.{ .path = obs.path, .version = obs.version.? });
+                },
+                .move => |*m| {
+                    const obs_src = try p.unwrap(mutation.ObservedPath, mutation.observePath(scratch, bridge, m.path));
+                    m.path = obs_src.path;
+                    if (!obs_src.exists or obs_src.version == null or !std.ascii.eqlIgnoreCase(obs_src.version.?, m.expected_version)) {
+                        return p.reject(.{ .code = .conflict, .message = try std.fmt.allocPrint(scratch, "{s}: stale move source", .{m.path}) });
+                    }
+                    const obs_dst = try p.unwrap(mutation.ObservedPath, mutation.observePath(scratch, bridge, m.destination));
+                    m.destination = obs_dst.path;
+                    if (obs_dst.exists) {
+                        return p.reject(.{ .code = .conflict, .message = try std.fmt.allocPrint(scratch, "{s}: move destination exists", .{m.destination}) });
+                    }
+                    try intent_paths.append(obs_src.path);
+                    try intent_paths.append(obs_dst.path);
+                    try pre_leaves.append(.{ .path = obs_src.path, .version = obs_src.version.? });
+                    try pre_leaves.append(.{ .path = obs_dst.path, .version = null });
+                },
+            }
+            if (before_contents[idx]) |before_bytes| {
+                const is_update_or_move = switch (request.*) {
+                    .write => |w| w.precondition != .missing,
+                    .move => true,
+                    .delete => false,
+                };
+                if (is_update_or_move) {
+                    const after_bytes = switch (request.*) {
+                        .write => |w| w.content,
+                        .move => |m| m.content,
+                        .delete => unreachable,
+                    };
+                    const span = try mutation.computeInverseSpan(scratch, before_bytes, after_bytes);
+                    if (span.before_b64.len <= mutation.inline_span_limit) {
+                        op_inverse_spans[idx] = span;
+                    }
+                }
+            }
+        }
+
+        if (intent_paths.items.len > 0) {
+            const reserve_bytes: u64 = @as(u64, @intCast(source_bytes)) + 65536;
+            try p.unwrap(void, mutation.reserveEvidence(scratch, bridge, reserve_bytes));
+            for (normalized, unchanged[0..normalized.len], 0..) |request, noop, idx| {
+                if (noop) continue;
+                switch (request) {
+                    .delete => |d| {
+                        const blob = try p.unwrap(t.EvidenceRef, mutation.captureEvidence(scratch, bridge, d.path, d.expected_version));
+                        op_before_blobs[idx] = blob;
+                        try pre_evidence.append(blob);
+                    },
+                    .write => |w| if (w.precondition != .missing and op_inverse_spans[idx] == null) {
+                        const blob = try p.unwrap(t.EvidenceRef, mutation.captureEvidence(scratch, bridge, w.path, before_hashes[idx].?));
+                        op_before_blobs[idx] = blob;
+                        try pre_evidence.append(blob);
+                    },
+                    .move => |m| if (op_inverse_spans[idx] == null) {
+                        const blob = try p.unwrap(t.EvidenceRef, mutation.captureEvidence(scratch, bridge, m.path, m.expected_version));
+                        op_before_blobs[idx] = blob;
+                        try pre_evidence.append(blob);
+                    },
+                }
+            }
+            const before_sha = try mutation.computeStateDigest(scratch, ctx.seed, ctx.controlled);
+            const batch_before = try mutation.computeMerkleRoot(scratch, pre_leaves.items);
+            intent_before_sha = before_sha;
+            batch_before_root = batch_before;
+            try p.unwrap(void, mutation.registerIntent(scratch, bridge, intent_paths.items, before_sha, batch_before, pre_evidence.items));
         }
     }
 
     var receipts: [operations]Receipt = undefined;
     var stopped = false;
+    var has_uncertain = false;
+    var has_committed_or_partial = false;
     for (normalized, unchanged[0..normalized.len], counts[0..normalized.len], 0..) |request, noop, lines, index| {
         const paths = mutationPaths(request);
         const state: Receipt.State = blk: {
             if (stopped) break :blk .not_started;
             if (noop) break :blk .unchanged;
-            switch (host.mutate(scratch, request)) {
+            const mut_res: t.Result(t.MutationOutput, t.OperationError) = switch (request) {
+                .write => |w| switch (try fs_tools.casWrite(scratch, host.fs, w)) {
+                    .ok => |v| .{ .ok = .{
+                        .version = v.version,
+                        .bytes = v.bytes,
+                        .source_removed = false,
+                        .destination_written = true,
+                        .diagnostic = null,
+                    } },
+                    .err => |err| .{ .err = err },
+                },
+                .delete => |d| try fs_tools.casDelete(scratch, host.fs, d.path, d.expected_version),
+                .move => |m| try fs_tools.casMove(scratch, host.fs, m),
+            };
+            switch (mut_res) {
                 .ok => |outcome| {
-                    var evidence: Evidence = .{};
-                    for (paths.constSlice()) |path| switch (host.capture(scratch, path, file_bytes)) {
-                        .ok => {},
-                        .err => |err| evidence.appendAssumeCapacity(boundedError(err)),
-                    };
-                    stopped = outcome.diagnostic != null or evidence.len != 0;
-                    break :blk .{ .committed = .{ .line_counts = lines, .outcome = outcome, .evidence_errors = evidence } };
+                    const short_hash: ?[]const u8 = if (outcome.version) |v| try fs_tools.formatShortHash(scratch, v) else null;
+                    stopped = outcome.diagnostic != null;
+                    if (outcome.source_removed or outcome.destination_written or request == .write or request == .delete) {
+                        has_committed_or_partial = true;
+                    }
+                    break :blk .{ .committed = .{ .line_counts = lines, .outcome = outcome, .short_hash = short_hash, .evidence_errors = .{} } };
                 },
                 .err => |err| {
                     stopped = true;
@@ -476,13 +642,123 @@ fn run(scratch: Allocator, arguments: []const u8, host: anytype, failure: *t.Ope
                     // IO, timeout, or cancellation may hide admitted effects.
                     break :blk switch (err.code) {
                         .conflict, .invalid_request, .unsupported, .denied, .limit => .{ .failed = boundedError(err) },
-                        .io, .timeout, .cancelled => .{ .uncertain = boundedError(err) },
+                        .io, .timeout, .cancelled => blk_uncertain: {
+                            has_uncertain = true;
+                            break :blk_uncertain .{ .uncertain = boundedError(err) };
+                        },
                     };
                 },
             }
         };
         receipts[index] = .{ .operation = index + 1, .paths = paths, .state = state };
     }
+
+    if (mctx) |ctx| {
+        if (intent_paths.items.len > 0 and has_committed_or_partial and !has_uncertain) {
+            var settled_ops = std.ArrayList(mutation.PatchOpRecord).init(scratch);
+            var post_leaf_updates = std.ArrayList(mutation.ControlledEntry).init(scratch);
+            var prev_controlled = std.ArrayList(mutation.ControlledEntry).init(scratch);
+            var post_controlled = std.ArrayList(mutation.ControlledEntry).init(scratch);
+
+            for (normalized, receipts[0..normalized.len], 0..) |request, rec, idx| {
+                const committed = switch (rec.state) {
+                    .committed => |c| c,
+                    else => continue,
+                };
+                switch (request) {
+                    .write => |w| {
+                        if (!committed.outcome.destination_written) continue;
+                        const prev_c = mutation.lookupControlled(ctx.controlled, w.path);
+                        try prev_controlled.append(.{ .path = w.path, .version = prev_c });
+                        try post_controlled.append(.{ .path = w.path, .version = after_hashes[idx].? });
+                        try post_leaf_updates.append(.{ .path = w.path, .version = after_hashes[idx].? });
+                        try settled_ops.append(.{
+                            .entry_index = idx,
+                            .kind = if (w.precondition == .missing) .add else .update,
+                            .path = w.path,
+                            .before_version = before_hashes[idx],
+                            .after_version = after_hashes[idx].?,
+                            .destination_written = true,
+                            .inverse_span = op_inverse_spans[idx],
+                            .before_blob = op_before_blobs[idx],
+                        });
+                    },
+                    .delete => |d| {
+                        if (!committed.outcome.source_removed) continue;
+                        const prev_c = mutation.lookupControlled(ctx.controlled, d.path);
+                        try prev_controlled.append(.{ .path = d.path, .version = prev_c });
+                        try post_controlled.append(.{ .path = d.path, .version = null });
+                        try post_leaf_updates.append(.{ .path = d.path, .version = null });
+                        try settled_ops.append(.{
+                            .entry_index = idx,
+                            .kind = .delete,
+                            .path = d.path,
+                            .before_version = d.expected_version,
+                            .source_removed = true,
+                            .before_blob = op_before_blobs[idx],
+                        });
+                    },
+                    .move => |m| {
+                        if (!committed.outcome.source_removed and !committed.outcome.destination_written) continue;
+                        const src_prev_c = mutation.lookupControlled(ctx.controlled, m.path);
+                        const dst_prev_c = mutation.lookupControlled(ctx.controlled, m.destination);
+                        const src_post_v: ?[]const u8 = if (committed.outcome.source_removed) null else m.expected_version;
+                        const dst_post_v: ?[]const u8 = if (committed.outcome.destination_written) after_hashes[idx].? else null;
+                        try prev_controlled.append(.{ .path = m.path, .version = src_prev_c });
+                        try prev_controlled.append(.{ .path = m.destination, .version = dst_prev_c });
+                        try post_controlled.append(.{ .path = m.path, .version = src_post_v });
+                        try post_controlled.append(.{ .path = m.destination, .version = dst_post_v });
+                        try post_leaf_updates.append(.{ .path = m.path, .version = src_post_v });
+                        try post_leaf_updates.append(.{ .path = m.destination, .version = dst_post_v });
+                        try settled_ops.append(.{
+                            .entry_index = idx,
+                            .kind = .move,
+                            .path = m.path,
+                            .destination = m.destination,
+                            .before_version = m.expected_version,
+                            .after_version = if (committed.outcome.destination_written) after_hashes[idx].? else null,
+                            .source_removed = committed.outcome.source_removed,
+                            .destination_written = committed.outcome.destination_written,
+                            .inverse_span = op_inverse_spans[idx],
+                            .before_blob = op_before_blobs[idx],
+                        });
+                    },
+                }
+            }
+
+            if (settled_ops.items.len > 0) {
+                const post_leaves = try mutation.mergeControlled(scratch, pre_leaves.items, post_leaf_updates.items);
+                const batch_after = try mutation.computeMerkleRoot(scratch, post_leaves);
+                const next_controlled = try mutation.mergeControlled(scratch, ctx.controlled, post_controlled.items);
+                const after_sha = try mutation.computeStateDigest(scratch, ctx.seed, next_controlled);
+
+                mutation.sortEntries(prev_controlled.items);
+                mutation.sortEntries(post_controlled.items);
+                const manifest_bytes = try std.json.stringifyAlloc(scratch, mutation.ApplyPatchManifest{
+                    .ops = settled_ops.items,
+                    .prev_controlled = prev_controlled.items,
+                    .post_controlled = post_controlled.items,
+                    .batch_before_root = batch_before_root.?,
+                    .batch_after_root = batch_after,
+                }, .{});
+                const manifest_ref = try p.unwrap(t.EvidenceRef, mutation.putEvidence(scratch, bridge, manifest_bytes));
+                var all_evidence = std.ArrayList(t.EvidenceRef).init(scratch);
+                try all_evidence.appendSlice(pre_evidence.items);
+                try all_evidence.append(manifest_ref);
+                try p.unwrap(void, mutation.submitCheckpoint(
+                    scratch,
+                    bridge,
+                    intent_before_sha.?,
+                    after_sha,
+                    batch_before_root.?,
+                    batch_after,
+                    post_controlled.items,
+                    all_evidence.items,
+                ));
+            }
+        }
+    }
+
     return std.json.stringifyAlloc(scratch, .{
         .complete = !stopped,
         .receipts = receipts[0..normalized.len],
@@ -523,6 +799,7 @@ const Receipt = struct {
         committed: struct {
             line_counts: LineCounts,
             outcome: t.MutationOutput,
+            short_hash: ?[]const u8,
             evidence_errors: Evidence,
         },
         failed: t.OperationError,
@@ -543,7 +820,13 @@ const Receipt = struct {
                 try json.objectField("line_counts");
                 try json.write(committed.line_counts);
                 try json.objectField("outcome");
-                try json.write(committed.outcome);
+                try json.write(.{
+                    .file_hash = committed.short_hash,
+                    .bytes = committed.outcome.bytes,
+                    .source_removed = committed.outcome.source_removed,
+                    .destination_written = committed.outcome.destination_written,
+                    .diagnostic = committed.outcome.diagnostic,
+                });
                 try json.objectField("evidence_errors");
                 try json.write(committed.evidence_errors.constSlice());
             },

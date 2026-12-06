@@ -1,0 +1,111 @@
+//! Shared Zig-native WIT types across MicroCrab Agents (no Coding-specific Host DTOs).
+//! Keep record fields and variant cases in WIT order: the canonical encoder
+//! uses declaration order, independently of Zig's in-memory representation.
+
+pub fn Result(comptime Ok: type, comptime Err: type) type {
+    return union(enum) { ok: Ok, err: Err };
+}
+
+pub const ToolFailure = struct {
+    kind: enum { failed, timeout, cancelled },
+    code: []const u8,
+    message: []const u8,
+    retryable: bool,
+};
+
+// A resource-table index is not the same as a Host process identity.
+// Keep the two Agent resource transfer modes distinct at the Zig boundary.
+pub const BorrowedBuffer = struct { index: u32 };
+pub const OwnedBuffer = struct {
+    index: ?u32,
+
+    pub fn borrow(self: *const OwnedBuffer) BorrowedBuffer {
+        return .{ .index = self.index orelse @trap() };
+    }
+
+    pub fn take(self: *OwnedBuffer) OwnedBuffer {
+        const index = self.index orelse @trap();
+        self.index = null;
+        return .{ .index = index };
+    }
+};
+
+pub const AttachmentType = enum { image, audio, video, binary };
+pub const MediaAttachment = struct {
+    attachment_type: AttachmentType,
+    media_type: []const u8,
+    data: []const u8,
+};
+pub const FinalOutput = struct {
+    content: []const u8,
+    failure: ?ToolFailure = null,
+    attachments: []const MediaAttachment = &.{},
+};
+pub const BufferedOutput = struct { output: OwnedBuffer, include_initial: bool };
+pub const ToolOutput = union(enum) { final: FinalOutput, buffered: BufferedOutput };
+pub const ContentKind = union(enum) { text: void, bytes: []const u8 };
+pub const OutputChannel = struct {
+    name: []const u8,
+    kind: ContentKind,
+
+    pub fn text(name: []const u8) OutputChannel {
+        return .{ .name = name, .kind = .{ .text = {} } };
+    }
+};
+pub const ProcessSource = enum { raw_pipes, shell_text };
+pub const DriverStep = struct { state: []const u8, wake_after_ms: u64, finished: bool };
+pub const InitError = struct { code: []const u8, message: []const u8 };
+pub const InitResult = union(enum) { ready: void, failed: InitError };
+pub const DescribeResult = Result([]const u8, []const u8);
+pub const InvokeResult = Result(ToolOutput, ToolFailure);
+pub const DriveResult = Result(DriverStep, ToolFailure);
+pub const CommunicationError = struct {
+    code: enum { absent, unavailable, rejected, cancelled },
+    message: []const u8,
+};
+pub const SessionError = struct {
+    code: enum { absent, unavailable, denied, invalid_argument, limit, cancelled, script_error },
+    message: []const u8,
+};
+pub const CallFacts = struct {
+    session_id: []const u8,
+    admitted_mode: ?[]const u8,
+    observed_at_unix_ms: u64,
+};
+
+pub const OperationError = struct {
+    code: enum { denied, invalid_request, unsupported, conflict, limit, cancelled, timeout, io },
+    message: []const u8,
+};
+pub const HostError = struct {
+    category: enum { not_found, permission, timeout, cancelled, conflict, unsupported, io },
+    retryable: bool,
+    message: []const u8,
+};
+
+pub const TravelDirection = enum { undo, redo };
+pub const TravelInvocation = struct {
+    epoch_id: u64,
+    turn_id: u64,
+    round_id: u64,
+    call_id: []const u8,
+    tool_name: []const u8,
+};
+pub const EvidenceRef = struct {
+    sha256: []const u8,
+    length: u64,
+};
+pub const TravelRequest = struct {
+    direction: TravelDirection,
+    invocation: TravelInvocation,
+    arguments_json: []const u8,
+    result_json: []const u8,
+    before_sha256: []const u8,
+    after_sha256: []const u8,
+    evidence: []const EvidenceRef,
+};
+pub const TravelFailure = struct {
+    code: []const u8,
+    message: []const u8,
+};
+pub const TravelResult = Result(void, TravelFailure);

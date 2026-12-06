@@ -1,2 +1,4 @@
 # Preserve the canonical Core bytes (including existing CRLF) in these mirrors.
 *.wit -text whitespace=cr-at-eol
+*.zig text eol=lf
+*.zon text eol=lf

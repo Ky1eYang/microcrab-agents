@@ -1,0 +1,10 @@
+[package]
+name = "browser-compose"
+version = "0.1.0"
+edition = "2024"
+
+[workspace]
+
+[dependencies]
+wasm-encoder = { version = "0.255.0", default-features = false, features = ["std", "component-model"] }
+wasmparser = { version = "0.255.0", default-features = false, features = ["std", "component-model", "simd", "features", "validate"] }

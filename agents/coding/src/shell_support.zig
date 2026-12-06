@@ -25,6 +25,46 @@ pub const PresentString = struct {
     }
 };
 
+pub const PresentBool = struct {
+    value: ?bool = null,
+
+    pub fn jsonParse(_: Allocator, source: anytype, _: std.json.ParseOptions) std.json.ParseError(@TypeOf(source.*))!PresentBool {
+        return switch (try source.next()) {
+            .true => .{ .value = true },
+            .false => .{ .value = false },
+            else => error.UnexpectedToken,
+        };
+    }
+};
+
+pub const PresentStringList = struct {
+    value: ?[]const []const u8 = null,
+
+    pub fn jsonParse(allocator: Allocator, source: anytype, options: std.json.ParseOptions) std.json.ParseError(@TypeOf(source.*))!PresentStringList {
+        if (try source.next() != .array_begin) return error.UnexpectedToken;
+        var list = std.ArrayListUnmanaged([]const u8){};
+        while (true) {
+            const token = try source.nextAllocMax(allocator, options.allocate.?, options.max_value_len.?);
+            switch (token) {
+                .array_end => break,
+                .string, .allocated_string => |item| try list.append(allocator, item),
+                else => return error.UnexpectedToken,
+            }
+        }
+        return .{ .value = try list.toOwnedSlice(allocator) };
+    }
+};
+
+pub fn OptionalUnsigned(comptime T: type) type {
+    return struct {
+        value: ?T = null,
+
+        pub fn jsonParse(allocator: Allocator, source: anytype, options: std.json.ParseOptions) std.json.ParseError(@TypeOf(source.*))!@This() {
+            return .{ .value = (try Unsigned(T).jsonParse(allocator, source, options)).value };
+        }
+    };
+}
+
 // Zig's default integer decoder accepts strings and integral floats. Require a
 // nonnegative JSON integer token (including for exact continuation identities).
 pub fn Unsigned(comptime T: type) type {
@@ -60,6 +100,27 @@ pub fn checkString(value: []const u8, comptime limit: usize) ?types.ToolFailure 
     if (value.len > limit) return invalid(std.fmt.comptimePrint("string exceeds maximum {d} bytes", .{limit}));
     if (std.mem.indexOfScalar(u8, value, 0) != null) return invalid("string contains NUL");
     if (value.len == 0) return invalid("string must not be empty");
+    return null;
+}
+
+pub fn checkOptionalString(value: ?[]const u8, comptime limit: usize) ?types.ToolFailure {
+    if (value) |s| return checkString(s, limit);
+    return null;
+}
+
+pub fn checkStringList(list: ?[]const []const u8, comptime max_items: usize, comptime max_bytes: usize) ?types.ToolFailure {
+    const items = list orelse return null;
+    if (items.len > max_items) return invalid("array exceeds maximum item count");
+    for (items) |item| {
+        if (checkString(item, max_bytes)) |failure| return failure;
+    }
+    return null;
+}
+
+pub fn rejectLeadingDash(value: []const u8, comptime field_name: []const u8) ?types.ToolFailure {
+    if (value.len > 0 and value[0] == '-') {
+        return invalid(field_name ++ " must not start with '-'");
+    }
     return null;
 }
 

@@ -7,8 +7,8 @@ Zig implementation changes. The differential test permits only the approved
 PLAN wording and permission deltas (create-only Markdown writes, Markdown edits,
 Ask for versioned patch and for the actual shell, and unchanged Deny for apply_patch)
 and the removal of `read_image`, including its per-mode permissions and media budget.
-If the predecessor changes, capture a new witness through the Rust entry point and
-review every delta. The PLAN guest's exact generated header and admitted Session ID
+The witness is archival. Review future Zig catalog changes against the maintained
+contract and record intentional differences here. The PLAN guest's exact generated header and admitted Session ID
 are not a signature against manual or external writes; actual Host authorization
 and CAS still apply.
 

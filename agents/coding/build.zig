@@ -8,22 +8,23 @@ comptime {
 
 pub fn build(b: *std.Build) void {
     const shared = b.dependency("shared", .{});
-    const memory = shared.module("wasm_abi");
+    const agent_abi = shared.module("agent_abi");
     const coding_abi = b.createModule(.{
         .root_source_file = b.path("abi/root.zig"),
-        .imports = &.{.{ .name = "wasm_abi", .module = memory }},
+        .imports = &.{.{ .name = "agent_abi", .module = agent_abi }},
     });
 
     const tests = b.step("test", "Run native Coding tool, catalog and ABI tests (default)");
     b.default_step = tests;
     tests.dependOn(shared.builder.default_step);
     const layout_tests = b.addTest(.{
-        .root_source_file = b.path("abi/layout.zig"),
+        .root_source_file = b.path("abi/types.zig"),
         .target = b.host,
         .optimize = .Debug,
     });
+    layout_tests.root_module.addImport("agent_abi", agent_abi);
     tests.dependOn(&b.addRunArtifact(layout_tests).step);
-    for ([_][]const u8{ "catalog_test", "text_test", "apply_patch_test", "shell_test" }) |name| {
+    for ([_][]const u8{ "catalog_test", "fs_tools_test", "text_test", "apply_patch_test", "shell_test", "git_test", "rg_test", "travel_test" }) |name| {
         const tool_test = b.addTest(.{
             .root_source_file = b.path(b.fmt("src/{s}.zig", .{name})),
             .target = b.host,
@@ -37,7 +38,9 @@ pub fn build(b: *std.Build) void {
     smoke.dependOn(&shared.builder.top_level_steps.get("test-wasm").?.step);
 
     const core = b.option([]const u8, "core", "Canonical microcrab-core checkout for WIT drift checks");
-    const guest_source = b.option([]const u8, "coding-guest", "Override the Coding guest source for an isolated fixture");
+    const process_aux = b.option([]const u8, "process-aux", "Path to the built Core process auxiliary Component") orelse "";
+    const fs_lister_aux = b.option([]const u8, "fs-lister-aux", "Path to the built Core fs-lister auxiliary Component") orelse "";
+    const has_aux = process_aux.len != 0 and fs_lister_aux.len != 0;
     const check = b.step("check-wit", "Fail on any byte drift from the canonical Core WIT");
     if (core) |path| {
         const drift = b.addSystemCommand(&.{"bash"});
@@ -51,38 +54,34 @@ pub fn build(b: *std.Build) void {
         check.makeFn = requireCore;
     }
 
+    const vendored_wit = addWitTree(b);
     const guest = freestanding(b, "coding", b.path("src/main.zig"));
-    addCodingAbi(guest, coding_abi);
-    const vendored = addCodingComponent(b, addWitTree(b, null, "wit/world.wit"), guest);
-    const vendored_check = b.step("check-vendored-component", "Verify the included Coding Component against vendored WIT only");
-    vendored_check.dependOn(vendored.verified);
+    addCodingAbiStackful(guest, coding_abi);
+    const framed_wire = b.addSystemCommand(&.{"node"});
+    framed_wire.addFileArg(b.path("tools/test-framed-abi.mjs"));
+    framed_wire.addFileArg(guest.getEmittedBin());
+    b.step("test-coding-framed-abi", "Test the maintained Coding invocation ABI").dependOn(&framed_wire.step);
+    const vendored_check = b.step("check-vendored-component", "Verify the composed Coding Component against vendored WIT only");
 
-    const probe = freestanding(b, "coding-abi-probe", b.path("tests/abi_probe.zig"));
-    addCodingAbi(probe, coding_abi);
-    const wire = b.addSystemCommand(&.{"node"});
-    wire.addFileArg(b.path("tools/test-coding-abi.mjs"));
-    wire.addFileArg(probe.getEmittedBin());
-    wire.addFileArg(guest.getEmittedBin());
-    const probe_step = b.step("test-coding-abi", "Test Coding wire values and validate a test-only component");
-    probe_step.dependOn(&wire.step);
-    probe_step.dependOn(check);
+    const inner = addCodingComponent(b, vendored_wit, "coding", guest);
+    const wire_gate = b.step("test-coding-abi", "Check the production Coding wire behavior and inner Component world");
+    wire_gate.dependOn(&framed_wire.step);
+    wire_gate.dependOn(inner.verified);
+    if (core != null) wire_gate.dependOn(check);
 
     const check_component = b.step("check-component", "Validate the opt-in Coding Component against Core WIT");
     const component = b.step("component", "Build the opt-in Coding Component without staging it");
     check_component.dependOn(check);
     component.dependOn(check_component);
-    if (core != null) {
-        const wit = addWitTree(b, check, "wit/world.wit");
-        const probe_packaging = addCodingComponent(b, wit, probe);
-        probe_step.dependOn(probe_packaging.verified);
 
-        const selected = if (guest_source) |path| blk: {
-            const wasm = freestanding(b, "coding", .{ .cwd_relative = path });
-            addCodingAbi(wasm, coding_abi);
-            break :blk wasm;
-        } else guest;
-        const selected_wit = if (guest_source != null) addWitTree(b, check, "tests/core_abi_probe.wit") else wit;
-        const packaging = addCodingComponent(b, selected_wit, selected);
+    if (!has_aux) {
+        vendored_check.makeFn = requireAuxiliary;
+        check_component.makeFn = requireAuxiliary;
+        return;
+    }
+    const packaging = addComposedCodingComponent(b, shared, vendored_wit, inner.artifact, .{ .cwd_relative = fs_lister_aux }, .{ .cwd_relative = process_aux });
+    vendored_check.dependOn(packaging.verified);
+    if (core != null) {
         check_component.dependOn(packaging.verified);
         // Export the verified output to the aggregate without attaching it to install.
         const output = b.addNamedWriteFiles("component");
@@ -104,16 +103,17 @@ fn freestanding(b: *std.Build, name: []const u8, source: std.Build.LazyPath) *st
     return wasm;
 }
 
-fn addWitTree(b: *std.Build, check: ?*std.Build.Step, world: []const u8) std.Build.LazyPath {
+fn addWitTree(b: *std.Build) std.Build.LazyPath {
     // Zig 0.13 hashes a directory argument's path, not its contents.
     const wit = b.addWriteFiles();
-    if (check) |drift| wit.step.dependOn(drift);
-    _ = wit.addCopyFile(b.path(world), "world.wit");
+    _ = wit.addCopyFile(b.path("wit/world.wit"), "world.wit");
     for ([_][]const u8{
         "deps/agent/agent.wit",
+        "deps/agent-framed/agent.wit",
         "deps/host/host.wit",
-        "deps/session-scoped/scoped-variables.wit",
-        "deps/session-scoped/file-versions.wit",
+        "deps/session/session.wit",
+        "deps/process/world.wit",
+        "deps/fs-lister/world.wit",
     }) |file| {
         _ = wit.addCopyFile(b.path(b.fmt("wit/{s}", .{file})), file);
     }
@@ -128,10 +128,11 @@ const ComponentBuild = struct {
 fn addCodingComponent(
     b: *std.Build,
     wit: std.Build.LazyPath,
+    world_name: []const u8,
     wasm: *std.Build.Step.Compile,
 ) ComponentBuild {
     const embed = b.addSystemCommand(&.{
-        "wasm-tools", "component", "embed", "--world", "coding", "--encoding", "utf8",
+        "wasm-tools", "component", "embed", "--world", world_name, "--encoding", "utf8",
     });
     embed.addDirectoryArg(wit);
     embed.addFileArg(wasm.getEmittedBin());
@@ -143,7 +144,7 @@ fn addCodingComponent(
     compose.addArg("-o");
     const artifact = compose.addOutputFileArg("coding.component.wasm");
 
-    const validate = b.addSystemCommand(&.{ "wasm-tools", "validate" });
+    const validate = b.addSystemCommand(&.{ "wasm-tools", "validate", "--features", "all" });
     validate.addFileArg(artifact);
     const extract = b.addSystemCommand(&.{ "wasm-tools", "component", "wit" });
     extract.addFileArg(artifact);
@@ -152,19 +153,70 @@ fn addCodingComponent(
 
     const targets = b.addSystemCommand(&.{ "wasm-tools", "component", "targets" });
     targets.addDirectoryArg(wit);
-    targets.addArgs(&.{ "--world", "coding" });
+    targets.addArgs(&.{ "--world", world_name });
     targets.addFileArg(artifact);
     targets.step.dependOn(&validate.step);
     targets.step.dependOn(&extract.step);
     return .{ .artifact = artifact, .verified = &targets.step };
 }
 
-fn addCodingAbi(wasm: *std.Build.Step.Compile, coding_abi: *std.Build.Module) void {
+fn addComposedCodingComponent(
+    b: *std.Build,
+    shared: *std.Build.Dependency,
+    wit: std.Build.LazyPath,
+    raw_artifact: std.Build.LazyPath,
+    fs_lister_aux: std.Build.LazyPath,
+    process_aux: std.Build.LazyPath,
+) ComponentBuild {
+    const outer_embed = b.addSystemCommand(&.{
+        "wasm-tools", "component", "embed", "--dummy-names", "legacy", "--async-stackful", "--world", "coding-outer", "--encoding", "utf8",
+    });
+    outer_embed.addDirectoryArg(wit);
+    outer_embed.addArg("-o");
+    const outer_dummy = outer_embed.addOutputFileArg("coding.outer.dummy.wasm");
+
+    const outer_comp = b.addSystemCommand(&.{ "wasm-tools", "component", "new" });
+    outer_comp.addFileArg(outer_dummy);
+    outer_comp.addArg("-o");
+    const outer_shell = outer_comp.addOutputFileArg("coding.outer.shell.wasm");
+
+    const run_compose = b.addSystemCommand(&.{
+        "cargo", "run", "--release", "--offline", "--locked", "--quiet", "--",
+    });
+    run_compose.setCwd(shared.builder.path("tools/compose"));
+    run_compose.addFileArg(outer_shell);
+    run_compose.addFileArg(fs_lister_aux);
+    run_compose.addFileArg(process_aux);
+    run_compose.addFileArg(raw_artifact);
+    const artifact = run_compose.addOutputFileArg("coding.component.wasm");
+    run_compose.has_side_effects = true;
+
+    const validate = b.addSystemCommand(&.{ "wasm-tools", "validate", "--features", "all" });
+    validate.addFileArg(artifact);
+
+    const targets = b.addSystemCommand(&.{ "wasm-tools", "component", "targets" });
+    targets.addDirectoryArg(wit);
+    targets.addArgs(&.{ "--world", "coding-outer" });
+    targets.addFileArg(artifact);
+    targets.step.dependOn(&validate.step);
+    return .{ .artifact = artifact, .verified = &targets.step };
+}
+
+fn addCodingAbiStackful(wasm: *std.Build.Step.Compile, coding_abi: *std.Build.Module) void {
     wasm.root_module.addImport("coding_abi", coding_abi);
     wasm.root_module.export_symbol_names = &.{
-        "cabi_realloc",   "init",               "describe",         "invoke",          "drive",
-        "cabi_post_init", "cabi_post_describe", "cabi_post_invoke", "cabi_post_drive",
+        "cabi_realloc",
+        "[async-lift-stackful]init",
+        "describe",
+        "cabi_post_describe",
+        "[async-lift-stackful]invoke",
+        "[async-lift-stackful]microcrab:agent/framed-invoke@0.11.1#invoke-framed",
+        "[async-lift-stackful]microcrab:agent/mutation@0.11.0#travel-mutation",
     };
+}
+
+fn requireAuxiliary(step: *std.Build.Step, _: std.Progress.Node) !void {
+    return step.fail("pass -Dprocess-aux=/abs/path/to/process.component.wasm and -Dfs-lister-aux=/abs/path/to/fs-lister.component.wasm", .{});
 }
 
 fn requireCore(step: *std.Build.Step, _: std.Progress.Node) !void {
