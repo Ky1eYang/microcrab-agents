@@ -1,0 +1,15 @@
+package microcrab:comux@0.1.0;
+
+world comux {
+  include microcrab:agent/agent@0.11.0;
+  import microcrab:agent/tool-content@0.11.1;
+  export microcrab:agent/framed-invoke@0.11.1;
+  import microcrab:process/runner@0.1.0;
+}
+
+world comux-outer {
+  include microcrab:agent/agent@0.11.0;
+  import microcrab:agent/tool-content@0.11.1;
+  export microcrab:agent/framed-invoke@0.11.1;
+  import microcrab:host/process@0.2.0;
+}

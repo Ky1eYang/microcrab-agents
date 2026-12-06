@@ -57,6 +57,24 @@ pub fn build(b: *std.Build) void {
         browser_use_component.dependOn(&browser_use.builder.top_level_steps.get("component").?.step);
     }
 
+    const comux = if (core) |path|
+        b.dependency("comux", .{ .core = path, .@"process-aux" = process_aux })
+    else
+        b.dependency("comux", .{ .@"process-aux" = process_aux });
+    for ([_][]const u8{ "test", "check-inner-component", "check-wit", "check-component", "check-vendored-component" }) |name| {
+        const child = comux.builder.top_level_steps.get(name).?;
+        b.step(b.fmt("{s}-comux", .{name}), child.description).dependOn(&child.step);
+    }
+    const comux_component = b.step("component-comux", "Build the opt-in CoMux Component without staging it");
+    const comux_component_alias = b.step("comux-component", "Build the opt-in CoMux Component without staging it");
+    comux_component_alias.dependOn(comux_component);
+    if (core != null and process_aux.len != 0) {
+        const output = comux.namedWriteFiles("component").getDirectory();
+        comux_component.dependOn(&b.addInstallFile(output.path(b, "comux.component.wasm"), "comux.component.wasm").step);
+    } else {
+        comux_component.dependOn(&comux.builder.top_level_steps.get("component").?.step);
+    }
+
     const probe_async = b.step("probe-async", "Build and validate the Gate 2 Zig callback-async probe component");
     if (core) |core_path| {
         const agent_abi_probe = b.createModule(.{ .root_source_file = b.path("shared/src/root.zig") });

@@ -5,6 +5,7 @@
     .dependencies = .{
         .coding = .{ .path = "agents/coding" },
         .@"browser-use" = .{ .path = "agents/browser-use" },
+        .comux = .{ .path = "agents/comux" },
     },
     .paths = .{
         "build.zig",
