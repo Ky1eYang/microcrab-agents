@@ -14,6 +14,10 @@ pub const ComuxEnv = struct {
     backend: []const u8,
     tool: []const u8,
     binary: []const u8,
+    os_family: []const u8 = "other",
+    os: []const u8 = "",
+    arch: []const u8 = "",
+    host_shell: []const u8 = "",
     degraded: bool,
     notice: []const u8,
 };
@@ -107,33 +111,44 @@ pub fn selectBackend(
     }
     const chosen = winner orelse return null;
 
+    const degraded = !chosen.backend.isMultiplexer();
     const all_tools = try catalog.candidateTools(scratch, host);
     var excluded = std.ArrayList([]const u8).init(scratch);
     for (all_tools) |tool| {
-        if (!std.mem.eql(u8, tool, chosen.tool_name)) {
-            try excluded.append(tool);
+        if (!degraded) {
+            if (!catalog.isMuxTool(tool)) {
+                try excluded.append(tool);
+            }
+        } else {
+            if (!std.mem.eql(u8, tool, chosen.tool_name)) {
+                try excluded.append(tool);
+            }
         }
     }
 
-    const degraded = !chosen.backend.isMultiplexer();
+    const os_family_str = @tagName(host.os_family);
     const notice = if (!degraded)
         try std.fmt.allocPrint(
             scratch,
-            "Shared terminal multiplexer '{s}' detected and active.",
-            .{chosen.tool_name},
+            "Shared terminal multiplexer '{s}' detected and active on {s}/{s} (host_shell={s}).",
+            .{ chosen.tool_name, host.os, host.arch, host.shell },
         )
     else
         try std.fmt.allocPrint(
             scratch,
-            "Non-compliant CoMux environment: none of zellij, rmux, or tmux was found. Degraded to system shell '{s}' without shared-screen collaboration.",
-            .{chosen.tool_name},
+            "Non-compliant CoMux environment on {s}/{s}: none of zellij, rmux, or tmux was found. Degraded to system shell '{s}' without shared-screen collaboration.",
+            .{ host.os, host.arch, chosen.tool_name },
         );
 
     return .{
         .comux_env = .{
             .backend = @tagName(chosen.backend),
-            .tool = chosen.tool_name,
+            .tool = if (!degraded) "mux" else chosen.tool_name,
             .binary = chosen.binary,
+            .os_family = os_family_str,
+            .os = host.os,
+            .arch = host.arch,
+            .host_shell = host.shell,
             .degraded = degraded,
             .notice = notice,
         },

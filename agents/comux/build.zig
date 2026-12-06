@@ -25,7 +25,7 @@ pub fn build(b: *std.Build) void {
     layout_tests.root_module.addImport("agent_abi", agent_abi);
     tests.dependOn(&b.addRunArtifact(layout_tests).step);
 
-    for ([_][]const u8{ "catalog_test", "init_probe_test", "guard_test", "drivers_test" }) |name| {
+    for ([_][]const u8{ "catalog_test", "init_probe_test", "guard_test", "drivers_test", "regex_test", "keys_test", "wait_test" }) |name| {
         const unit = b.addTest(.{
             .root_source_file = b.path(b.fmt("src/{s}.zig", .{name})),
             .target = b.host,
