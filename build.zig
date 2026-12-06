@@ -4,6 +4,7 @@ pub fn build(b: *std.Build) void {
     const core = b.option([]const u8, "core", "Canonical microcrab-core checkout for WIT drift checks");
     const process_aux = b.option([]const u8, "process-aux", "Path to the built Core process auxiliary Component") orelse "";
     const fs_lister_aux = b.option([]const u8, "fs-lister-aux", "Path to the built Core fs-lister auxiliary Component") orelse "";
+    const mcp_aux = b.option([]const u8, "mcp-aux", "Path to the built Core mcp auxiliary Component") orelse "";
     const coding = if (core) |path|
         b.dependency("coding", .{ .core = path, .@"process-aux" = process_aux, .@"fs-lister-aux" = fs_lister_aux })
     else
@@ -73,6 +74,24 @@ pub fn build(b: *std.Build) void {
         comux_component.dependOn(&b.addInstallFile(output.path(b, "comux.component.wasm"), "comux.component.wasm").step);
     } else {
         comux_component.dependOn(&comux.builder.top_level_steps.get("component").?.step);
+    }
+
+    const orchestrator = if (core) |path|
+        b.dependency("orchestrator", .{ .core = path, .@"mcp-aux" = mcp_aux })
+    else
+        b.dependency("orchestrator", .{ .@"mcp-aux" = mcp_aux });
+    for ([_][]const u8{ "test", "check-inner-component", "check-wit", "check-component", "check-vendored-component" }) |name| {
+        const child = orchestrator.builder.top_level_steps.get(name).?;
+        b.step(b.fmt("{s}-orchestrator", .{name}), child.description).dependOn(&child.step);
+    }
+    const orchestrator_component = b.step("component-orchestrator", "Build the opt-in Orchestrator Component without staging it");
+    const orchestrator_component_alias = b.step("orchestrator-component", "Build the opt-in Orchestrator Component without staging it");
+    orchestrator_component_alias.dependOn(orchestrator_component);
+    if (core != null and mcp_aux.len != 0) {
+        const output = orchestrator.namedWriteFiles("component").getDirectory();
+        orchestrator_component.dependOn(&b.addInstallFile(output.path(b, "orchestrator.component.wasm"), "orchestrator.component.wasm").step);
+    } else {
+        orchestrator_component.dependOn(&orchestrator.builder.top_level_steps.get("component").?.step);
     }
 
     const probe_async = b.step("probe-async", "Build and validate the Gate 2 Zig callback-async probe component");
