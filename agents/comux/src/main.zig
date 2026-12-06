@@ -334,19 +334,47 @@ fn checkSessionAlive(scratch: Allocator, backend: catalog.BackendKind, binary: [
             .job => return false,
             .final => |short| {
                 const code = short.exit_code orelse return false;
-                if (code != 0) return false;
-                if (backend == .zellij) {
-                    var it = std.mem.splitScalar(u8, short.stdout, '\n');
-                    while (it.next()) |raw_line| {
-                        const line = std.mem.trim(u8, raw_line, " \t\r");
-                        if (std.mem.eql(u8, line, session_id)) return true;
-                    }
-                    return false;
-                }
-                return true;
+                return code == 0;
             },
         },
     }
+}
+
+fn verifyZellijSessionReady(scratch: Allocator, binary: []const u8, session_id: []const u8) union(enum) { ok: CreatedCoords, err: []const u8 } {
+    const list_spec = drivers.buildZellijCommand(scratch, binary, .{ .action = "list_panes" }, session_id) catch {
+        return .{ .err = "Invalid Zellij session_id for list_panes." };
+    };
+    var last_err: []const u8 = "Zellij session did not respond to list-panes";
+    for (0..8) |_| {
+        const outcome = abi.process_runner.run(scratch, list_spec, .{
+            .yield_ms = 1000,
+            .final_bytes = 65536,
+            .prefix_limit = 65537,
+            .allow_short_release = true,
+        });
+        switch (outcome) {
+            .ok => |run_out| switch (run_out) {
+                .final => |short| {
+                    if (short.exit_code != null and short.exit_code.? == 0) {
+                        if (drivers.parseZellijFirstTerminalPane(scratch, short.stdout)) |parsed| {
+                            return .{ .ok = .{ .tab_id = parsed.tab_id, .pane_id = parsed.pane_id } };
+                        }
+                        return .{ .ok = .{ .tab_id = "0", .pane_id = "terminal_0" } };
+                    }
+                    if (short.stderr.len > 0) {
+                        last_err = std.mem.trim(u8, short.stderr, " \t\r\n");
+                    } else if (short.failed_message) |fm| {
+                        last_err = fm;
+                    }
+                },
+                .job => {},
+            },
+            .err => |pe| {
+                last_err = pe.host.message;
+            },
+        }
+    }
+    return .{ .err = last_err };
 }
 
 const CreatedCoords = struct { tab_id: []const u8, pane_id: []const u8 };
@@ -469,6 +497,17 @@ fn invoke(output: invocation.Invocation, scratch: Allocator, name: []const u8, a
                 .err => |f| return output.returnFailure(f),
             };
 
+            if (backend == .zellij) {
+                if (drivers.buildZellijDeleteSpec(scratch, state.env.binary, new_sid)) |del_spec| {
+                    _ = abi.process_runner.run(scratch, del_spec, .{
+                        .yield_ms = 1500,
+                        .final_bytes = 4096,
+                        .prefix_limit = 4097,
+                        .allow_short_release = true,
+                    });
+                } else |_| {}
+            }
+
             const spec = switch (backend) {
                 .zellij => drivers.buildZellijCommand(scratch, state.env.binary, args, new_sid),
                 .rmux => drivers.buildTmuxRmuxCommand(scratch, state.env.binary, true, args, new_sid),
@@ -509,11 +548,21 @@ fn invoke(output: invocation.Invocation, scratch: Allocator, name: []const u8, a
                         ) catch "Failed creating multiplexer session.";
                         return output.returnFailure(fail("create_failed", msg));
                     }
-                    if (saveBoundSessionId(scratch, new_sid)) |f| return output.returnFailure(f);
                     const coords: CreatedCoords = if (backend == .zellij)
-                        .{ .tab_id = "0", .pane_id = "0" }
+                        switch (verifyZellijSessionReady(scratch, state.env.binary, new_sid)) {
+                            .ok => |c| c,
+                            .err => |reason| {
+                                const msg = std.fmt.allocPrint(
+                                    scratch,
+                                    "Zellij session '{s}' did not stay alive after create: {s}",
+                                    .{ new_sid, reason },
+                                ) catch "Zellij session did not stay alive after create.";
+                                return output.returnFailure(fail("create_failed", msg));
+                            },
+                        }
                     else
                         parseTmuxCreatedCoords(short.stdout);
+                    if (saveBoundSessionId(scratch, new_sid)) |f| return output.returnFailure(f);
                     const attach = drivers.attachCommand(scratch, backend, state.env.binary, new_sid) catch "";
                     const payload = std.json.stringifyAlloc(scratch, .{
                         .status = "created",

@@ -56,6 +56,19 @@ fn checkSafeSlugOrName(val: []const u8) bool {
     return true;
 }
 
+fn isAsciiDigits(val: []const u8) bool {
+    if (val.len == 0 or val.len > 32) return false;
+    for (val) |ch| {
+        if (!std.ascii.isDigit(ch)) return false;
+    }
+    return true;
+}
+
+pub const PaneCoords = struct {
+    tab_id: []const u8,
+    pane_id: []const u8,
+};
+
 pub fn buildLivenessCheck(scratch: Allocator, backend: catalog.BackendKind, binary: []const u8, session_id: []const u8) !types.ProcessSpec {
     return switch (backend) {
         .tmux, .rmux => .{
@@ -65,10 +78,18 @@ pub fn buildLivenessCheck(scratch: Allocator, backend: catalog.BackendKind, bina
         },
         .zellij => .{
             .program = binary,
-            .args = try scratch.dupe([]const u8, &.{ "list-sessions", "--short", "--no-formatting" }),
+            .args = try scratch.dupe([]const u8, &.{ "--session", session_id, "action", "list-panes", "--json" }),
             .capture = .pipes,
         },
         .degraded_shell => BuildError.UnsupportedAction,
+    };
+}
+
+pub fn buildZellijDeleteSpec(scratch: Allocator, binary: []const u8, session_id: []const u8) !types.ProcessSpec {
+    return .{
+        .program = binary,
+        .args = try scratch.dupe([]const u8, &.{ "delete-session", "--force", session_id }),
+        .capture = .pipes,
     };
 }
 
@@ -95,7 +116,7 @@ pub fn buildTmuxRmuxCommand(
         if (args.command) |cmd| {
             try argv.append(cmd);
         }
-        return .{ .program = binary, .args = argv.items, .cwd = args.cwd, .capture = .pipes };
+        return .{ .program = binary, .args = argv.items, .cwd = args.cwd, .capture = .pipes, .detach_descendants = true };
     }
 
     if (std.mem.eql(u8, args.action, "list_panes")) {
@@ -231,18 +252,13 @@ pub fn buildZellijCommand(
 
     if (std.mem.eql(u8, args.action, "create")) {
         try argv.appendSlice(&.{ "attach", "--create-background", session_id });
-        if (args.layout != null or args.cwd != null) {
-            try argv.append("options");
-            if (args.cwd) |cwd| {
-                if (!checkSafeSlugOrName(cwd)) return BuildError.InvalidArgument;
-                try argv.appendSlice(&.{ "--default-cwd", cwd });
-            }
-            if (args.layout) |layout| {
-                if (!checkSafeSlugOrName(layout)) return BuildError.InvalidArgument;
-                try argv.appendSlice(&.{ "--default-layout", layout });
-            }
+        if (args.layout) |layout| {
+            if (!checkSafeSlugOrName(layout)) return BuildError.InvalidArgument;
+            try argv.appendSlice(&.{ "options", "--default-layout", layout });
+        } else if (args.command) |cmd| {
+            try argv.appendSlice(&.{ "--", cmd });
         }
-        return .{ .program = binary, .args = argv.items, .cwd = args.cwd, .capture = .pipes };
+        return .{ .program = binary, .args = argv.items, .cwd = args.cwd, .capture = .pipes, .detach_descendants = true };
     }
 
     if (std.mem.eql(u8, args.action, "delete_session")) {
@@ -253,7 +269,7 @@ pub fn buildZellijCommand(
     try argv.appendSlice(&.{ "--session", session_id, "action" });
 
     if (std.mem.eql(u8, args.action, "list_panes")) {
-        try argv.append("dump-layout");
+        try argv.appendSlice(&.{ "list-panes", "--tab", "--command", "--state", "--json" });
         return .{ .program = binary, .args = argv.items, .capture = .pipes };
     }
 
@@ -276,6 +292,11 @@ pub fn buildZellijCommand(
 
     if (std.mem.eql(u8, args.action, "new_pane")) {
         try argv.append("new-pane");
+        if (args.tab_id) |tid| {
+            if (isAsciiDigits(tid)) {
+                try argv.appendSlice(&.{ "--tab-id", tid });
+            }
+        }
         if (args.direction) |dir| {
             if (!std.mem.eql(u8, dir, "right") and !std.mem.eql(u8, dir, "down") and !std.mem.eql(u8, dir, "left") and !std.mem.eql(u8, dir, "up")) {
                 return BuildError.InvalidArgument;
@@ -295,7 +316,12 @@ pub fn buildZellijCommand(
 
     if (std.mem.eql(u8, args.action, "write_chars")) {
         const chars = args.chars orelse return BuildError.InvalidArgument;
-        try argv.appendSlice(&.{ "write-chars", chars });
+        try argv.append("write-chars");
+        if (args.pane_id) |pid| {
+            if (!checkSafeSlugOrName(pid)) return BuildError.InvalidArgument;
+            try argv.appendSlice(&.{ "-p", pid });
+        }
+        try argv.append(chars);
         return .{ .program = binary, .args = argv.items, .capture = .pipes };
     }
 
@@ -303,6 +329,10 @@ pub fn buildZellijCommand(
         const byte_list = args.bytes orelse return BuildError.InvalidArgument;
         if (byte_list.len == 0) return BuildError.InvalidArgument;
         try argv.append("write");
+        if (args.pane_id) |pid| {
+            if (!checkSafeSlugOrName(pid)) return BuildError.InvalidArgument;
+            try argv.appendSlice(&.{ "-p", pid });
+        }
         for (byte_list) |b| {
             const dec = try std.fmt.allocPrint(scratch, "{d}", .{b});
             try argv.append(dec);
@@ -313,7 +343,10 @@ pub fn buildZellijCommand(
     if (std.mem.eql(u8, args.action, "dump_screen")) {
         try argv.append("dump-screen");
         if (args.full) try argv.append("--full");
-        try argv.append("/dev/stdout");
+        if (args.pane_id) |pid| {
+            if (!checkSafeSlugOrName(pid)) return BuildError.InvalidArgument;
+            try argv.appendSlice(&.{ "-p", pid });
+        }
         return .{ .program = binary, .args = argv.items, .capture = .pipes };
     }
 
@@ -323,6 +356,9 @@ pub fn buildZellijCommand(
                 return BuildError.InvalidArgument;
             }
             try argv.appendSlice(&.{ "move-focus", dir });
+        } else if (args.pane_id) |pid| {
+            if (!checkSafeSlugOrName(pid)) return BuildError.InvalidArgument;
+            try argv.appendSlice(&.{ "focus-pane-id", pid });
         } else {
             try argv.append("focus-next-pane");
         }
@@ -331,10 +367,20 @@ pub fn buildZellijCommand(
 
     if (std.mem.eql(u8, args.action, "close_pane")) {
         try argv.append("close-pane");
+        if (args.pane_id) |pid| {
+            if (!checkSafeSlugOrName(pid)) return BuildError.InvalidArgument;
+            try argv.appendSlice(&.{ "-p", pid });
+        }
         return .{ .program = binary, .args = argv.items, .capture = .pipes };
     }
 
     if (std.mem.eql(u8, args.action, "close_tab")) {
+        if (args.tab_id) |tid| {
+            if (isAsciiDigits(tid)) {
+                try argv.appendSlice(&.{ "close-tab-by-id", tid });
+                return .{ .program = binary, .args = argv.items, .capture = .pipes };
+            }
+        }
         try argv.append("close-tab");
         return .{ .program = binary, .args = argv.items, .capture = .pipes };
     }
@@ -392,8 +438,36 @@ pub fn isSessionMissingOutput(backend: catalog.BackendKind, stderr: []const u8) 
             std.mem.indexOf(u8, stderr, "session not found") != null or
             std.mem.indexOf(u8, stderr, "no server running") != null or
             std.mem.indexOf(u8, stderr, "No such file or directory") != null,
-        .zellij => std.mem.indexOf(u8, stderr, "not found") != null or
-            std.mem.indexOf(u8, stderr, "No active session") != null,
+        .zellij => std.mem.indexOf(u8, stderr, "the session is not running") != null or
+            std.mem.indexOf(u8, stderr, "not found") != null or
+            std.mem.indexOf(u8, stderr, "No active session") != null or
+            std.mem.indexOf(u8, stderr, "cannot find session") != null,
         .degraded_shell => false,
     };
+}
+
+pub fn parseZellijFirstTerminalPane(scratch: Allocator, stdout: []const u8) ?PaneCoords {
+    const start = std.mem.indexOfScalar(u8, stdout, '[') orelse return null;
+    const parsed = std.json.parseFromSliceLeaky(std.json.Value, scratch, stdout[start..], .{ .ignore_unknown_fields = true }) catch return null;
+    if (parsed != .array) return null;
+    for (parsed.array.items) |item| {
+        if (item != .object) continue;
+        const is_plugin = switch (item.object.get("is_plugin") orelse continue) {
+            .bool => |b| b,
+            else => continue,
+        };
+        if (is_plugin) continue;
+        const pane_num = switch (item.object.get("id") orelse continue) {
+            .integer => |n| if (n >= 0) n else continue,
+            else => continue,
+        };
+        const tab_num: i64 = if (item.object.get("tab_id")) |tv| switch (tv) {
+            .integer => |n| if (n >= 0) n else 0,
+            else => 0,
+        } else 0;
+        const tab_id = std.fmt.allocPrint(scratch, "{d}", .{tab_num}) catch return null;
+        const pane_id = std.fmt.allocPrint(scratch, "terminal_{d}", .{pane_num}) catch return null;
+        return .{ .tab_id = tab_id, .pane_id = pane_id };
+    }
+    return null;
 }

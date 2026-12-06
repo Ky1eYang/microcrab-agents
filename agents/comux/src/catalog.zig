@@ -173,7 +173,12 @@ const zellij_schema_json =
     \\      "maxItems": 4096
     \\    },
     \\    "full": { "type": "boolean", "default": false },
-    \\    "command": { "type": "string", "minLength": 1, "maxLength": 65536 }
+    \\    "command": {
+    \\      "type": "string",
+    \\      "minLength": 1,
+    \\      "maxLength": 65536,
+    \\      "description": "Optional executable name for create or new_pane (omit to launch the default interactive shell, then run complex commands with write_chars)."
+    \\    }
     \\  },
     \\  "required": ["action"],
     \\  "additionalProperties": false

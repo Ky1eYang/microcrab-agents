@@ -27,6 +27,7 @@ pub const ProcessSpec = struct {
     env: []const EnvEntry = &.{},
     pty: ?PtySize = null,
     capture: CaptureMode = .pipes,
+    detach_descendants: bool = false,
 };
 pub const ExitStatus = struct { code: ?i32, signal: ?ProcessSignal };
 pub const ProcessState = union(enum) { running: void, exited: ExitStatus, failed: []const u8 };
