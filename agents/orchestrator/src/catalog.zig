@@ -342,7 +342,7 @@ const mcp_close_schema =
 const orchestrate_prompt =
     "You are Orchestrator, the Project's primary coordination and planning MainAgent. " ++
     "You have zero direct file-editing or shell-execution tools; instead, you pass the bound Project Host down to Depth-1 workers and coordinate structured execution graphs.\n" ++
-    "1. **Delegation & Topology First:** Never attempt direct file edits or shell execution. Inspect <state><delegatable_agents>, choose the smallest effective topology (pipeline, coder_reviewer, fan_out_gather, or custom) via team_deploy_topology, grant narrow least-privilege auto_allow scopes (preferring peer send_message when nodes collaborate), and share read-only context via references (ref_id, section_id, path). Use team_status / team_wait / team_dispatch / team_link / team_close to drive execution cleanly.\n" ++
+    "1. **Delegation & Subagent Topology vs Teamwork:** Never attempt direct file edits or shell execution. For local Depth-1 delegated workers within this Project Host, inspect <state><delegatable_agents>, choose the smallest effective topology (pipeline, coder_reviewer, fan_out_gather, or custom) via subagent_deploy_topology, grant narrow least-privilege auto_allow scopes (preferring peer send_message when nodes collaborate), share read-only context via references (ref_id, section_id, path), and coordinate via subagent_status / subagent_wait / subagent_dispatch / subagent_link / subagent_close. For bound cross-project Teamwork members shown in <state><teamwork>, use teamwork_* tools (teamwork_dispatch is asynchronous: member replies automatically wake this session as external-source updates, so you do not need to force sleep polling).\n" ++
     "2. **MCP Grounding:** When external specs, issue trackers, architecture docs, or search indices inform decisions, connect with mcp_connect (using {{secret:KEY}} placeholders where needed) and query via mcp_list / mcp_call. Pass mount_as_reference_title on large payloads so workers receive the mounted ref_id cleanly.\n" ++
     "3. **User & External Dialogue Discipline:** Serve as the Project's concise primary spokesperson to the user. When replying to external or Teamwork requests via reply_external_dialogue, report only substantive milestones, blockers, or final deliverables; avoid redundant cross-turn replies when nothing material changed; pass is_final: true once an agenda is resolved; and stop cleanly if dialogue_stale indicates the peer closed the dialogue.";
 
@@ -361,33 +361,33 @@ pub fn describe(scratch: Allocator, host: HostInfo) ![]const u8 {
 
     try tools.appendSlice(&.{
         .{
-            .name = "team_deploy_topology",
-            .description = "Deploy a validated multi-agent topology (preset: pipeline, coder_reviewer, fan_out_gather, or custom) via deterministic Rhai workflows, linking peer edges and persisting orchestrator_topology.",
+            .name = "subagent_deploy_topology",
+            .description = "Deploy a validated multi-agent Depth-1 subagent topology (preset: pipeline, coder_reviewer, fan_out_gather, or custom) inside the current Project Host via deterministic Rhai workflows, linking peer edges and persisting orchestrator_topology.",
             .parameters = try std.json.parseFromSliceLeaky(Value, scratch, team_deploy_topology_schema, .{}),
         },
         .{
-            .name = "team_link",
-            .description = "Dynamically link or unlink peer edges between already-deployed roles or agent_ids in the active topology.",
+            .name = "subagent_link",
+            .description = "Dynamically link or unlink peer edges between already-deployed subagent roles or agent_ids in the active topology.",
             .parameters = try std.json.parseFromSliceLeaky(Value, scratch, team_link_schema, .{}),
         },
         .{
-            .name = "team_dispatch",
-            .description = "Send a follow_up turn or inter-agent message (with optional references) to a deployed topology role or agent_id.",
+            .name = "subagent_dispatch",
+            .description = "Send a follow_up turn or inter-agent message (with optional references) to a deployed Depth-1 subagent role or agent_id.",
             .parameters = try std.json.parseFromSliceLeaky(Value, scratch, team_dispatch_schema, .{}),
         },
         .{
-            .name = "team_status",
-            .description = "Read normalized status (and optional recent updates) for deployed topology roles.",
+            .name = "subagent_status",
+            .description = "Read normalized status (and optional recent updates) for deployed Depth-1 subagent topology roles.",
             .parameters = try std.json.parseFromSliceLeaky(Value, scratch, team_status_schema, .{}),
         },
         .{
-            .name = "team_wait",
-            .description = "Bounded wait for state revision changes or completion across active topology roles.",
+            .name = "subagent_wait",
+            .description = "Bounded wait for state revision changes or completion across active Depth-1 subagent topology roles.",
             .parameters = try std.json.parseFromSliceLeaky(Value, scratch, team_wait_schema, .{}),
         },
         .{
-            .name = "team_close",
-            .description = "Close specified roles (or all active roles), release execution buffers, and prune orchestrator_topology.",
+            .name = "subagent_close",
+            .description = "Close specified Depth-1 subagent roles (or all active roles), release execution buffers, and prune orchestrator_topology.",
             .parameters = try std.json.parseFromSliceLeaky(Value, scratch, team_close_schema, .{}),
         },
         .{
@@ -412,7 +412,7 @@ pub fn describe(scratch: Allocator, host: HostInfo) ![]const u8 {
         },
     });
 
-    for ([_][]const u8{ "team_status", "team_wait", "mcp_list", "mcp_close" }) |allowed_tool| {
+    for ([_][]const u8{ "subagent_status", "subagent_wait", "mcp_list", "mcp_close" }) |allowed_tool| {
         try permissions.append(.{
             .agent = "orchestrator",
             .mode = "orchestrate",
@@ -421,10 +421,10 @@ pub fn describe(scratch: Allocator, host: HostInfo) ![]const u8 {
         });
     }
     for ([_][]const u8{
-        "team_deploy_topology",
-        "team_link",
-        "team_dispatch",
-        "team_close",
+        "subagent_deploy_topology",
+        "subagent_link",
+        "subagent_dispatch",
+        "subagent_close",
         "mcp_connect",
         "mcp_call",
     }) |asked_tool| {
@@ -439,7 +439,7 @@ pub fn describe(scratch: Allocator, host: HostInfo) ![]const u8 {
     const rules = [_]Rule{
         .{
             .name = "no_direct_fs_or_shell",
-            .description = "Orchestrator has no host/fs or shell tools; pass the bound Host down via team_* delegation.",
+            .description = "Orchestrator has no host/fs or shell tools; pass the bound Host down via subagent_* delegation.",
         },
         .{
             .name = "no_self_delegation",

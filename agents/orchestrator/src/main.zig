@@ -119,17 +119,17 @@ fn entryInvokeFramed(name_ptr: u32, name_len: u32, call: u32) callconv(.C) void 
 }
 
 fn invoke(output: invocation.Invocation, scratch: Allocator, name: []const u8, arguments: []const u8) void {
-    if (std.mem.eql(u8, name, "team_deploy_topology")) {
+    if (std.mem.eql(u8, name, "subagent_deploy_topology")) {
         team_tools.handleDeployTopology(output, scratch, arguments);
-    } else if (std.mem.eql(u8, name, "team_link")) {
+    } else if (std.mem.eql(u8, name, "subagent_link")) {
         team_tools.handleLink(output, scratch, arguments);
-    } else if (std.mem.eql(u8, name, "team_dispatch")) {
+    } else if (std.mem.eql(u8, name, "subagent_dispatch")) {
         team_tools.handleDispatch(output, scratch, arguments);
-    } else if (std.mem.eql(u8, name, "team_status")) {
+    } else if (std.mem.eql(u8, name, "subagent_status")) {
         team_tools.handleStatus(output, scratch, arguments);
-    } else if (std.mem.eql(u8, name, "team_wait")) {
+    } else if (std.mem.eql(u8, name, "subagent_wait")) {
         team_tools.handleWait(output, scratch, arguments);
-    } else if (std.mem.eql(u8, name, "team_close")) {
+    } else if (std.mem.eql(u8, name, "subagent_close")) {
         team_tools.handleClose(output, scratch, arguments);
     } else if (std.mem.eql(u8, name, "mcp_connect")) {
         mcp_tools.handleConnect(output, scratch, arguments);

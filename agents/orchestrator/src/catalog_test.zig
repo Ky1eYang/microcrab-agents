@@ -2,7 +2,7 @@ const std = @import("std");
 const catalog = @import("catalog.zig");
 const Value = std.json.Value;
 
-test "Orchestrator catalog declares 10 flat team/mcp tools, MainAgent role, no fs/shell, and self-delegate deny" {
+test "Orchestrator catalog declares 10 flat subagent/mcp tools, MainAgent role, no fs/shell, and self-delegate deny" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -28,12 +28,12 @@ test "Orchestrator catalog declares 10 flat team/mcp tools, MainAgent role, no f
         try std.testing.expect(!std.mem.eql(u8, name, "apply_patch"));
     }
     for ([_][]const u8{
-        "team_deploy_topology",
-        "team_link",
-        "team_dispatch",
-        "team_status",
-        "team_wait",
-        "team_close",
+        "subagent_deploy_topology",
+        "subagent_link",
+        "subagent_dispatch",
+        "subagent_status",
+        "subagent_wait",
+        "subagent_close",
         "mcp_connect",
         "mcp_list",
         "mcp_call",

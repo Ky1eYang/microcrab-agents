@@ -1,4 +1,4 @@
-//! Orchestrator `team_*` tool handlers backed by deterministic Rhai topology scripts.
+//! Orchestrator `subagent_*` tool handlers backed by deterministic Rhai topology scripts.
 const std = @import("std");
 const abi = @import("orchestrator_abi");
 const topology = @import("topology.zig");
@@ -109,14 +109,14 @@ pub fn handleDispatch(output: invocation.Invocation, scratch: Allocator, raw_arg
     const role = optString(obj, "role");
     const agent_id = optString(obj, "agent_id");
     if (role == null and agent_id == null) {
-        return output.returnFailure(fail("invalid_request", "team_dispatch requires role or agent_id."));
+        return output.returnFailure(fail("invalid_request", "subagent_dispatch requires role or agent_id."));
     }
     const channel = optString(obj, "channel") orelse "follow_up";
     if (!std.mem.eql(u8, channel, "follow_up") and !std.mem.eql(u8, channel, "message")) {
         return output.returnFailure(fail("invalid_request", "channel must be 'follow_up' or 'message'."));
     }
     const text = optString(obj, "input") orelse optString(obj, "body") orelse {
-        return output.returnFailure(fail("invalid_request", "team_dispatch requires input or body."));
+        return output.returnFailure(fail("invalid_request", "subagent_dispatch requires input or body."));
     };
     if (std.mem.trim(u8, text, " \t\r\n").len == 0 or text.len > 8192) {
         return output.returnFailure(fail("invalid_request", "Dispatch text must be nonempty and <= 8192 bytes."));
@@ -179,7 +179,7 @@ pub fn handleWait(output: invocation.Invocation, scratch: Allocator, raw_args: [
             return output.returnFailure(fail("invalid_request", "roles must be nonempty when supplied."));
         }
     } else if (!all) {
-        return output.returnFailure(fail("invalid_request", "team_wait requires roles or all=true."));
+        return output.returnFailure(fail("invalid_request", "subagent_wait requires roles or all=true."));
     }
     const yield_ms = @min(@max(optU32(obj, "yield_ms") orelse 5000, 100), 30000);
 
@@ -200,7 +200,7 @@ pub fn handleClose(output: invocation.Invocation, scratch: Allocator, raw_args: 
     const roles_val = obj.get("roles");
     const all = optBool(obj, "all") orelse false;
     if (!all and (roles_val == null or roles_val.? != .array or roles_val.?.array.items.len == 0)) {
-        return output.returnFailure(fail("invalid_request", "team_close requires nonempty roles or all=true."));
+        return output.returnFailure(fail("invalid_request", "subagent_close requires nonempty roles or all=true."));
     }
     var map = std.json.ObjectMap.init(scratch);
     if (roles_val) |rv| map.put("roles", rv) catch return output.returnFailure(fail("out_of_memory", "OOM"));
