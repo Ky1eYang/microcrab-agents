@@ -16,8 +16,8 @@ check() {
 }
 check crates/agent/wit/wit/agent.wit wit/deps/agent/agent.wit
 check crates/agent/wit/framed/agent.wit wit/deps/agent-framed/agent.wit
-check crates/host/wit/host.wit wit/deps/host/host.wit
-check crates/session/wit/session.wit wit/deps/session/session.wit
+check crates/agent/wit/host/host.wit wit/deps/host/host.wit
+check crates/agent/wit/session/session.wit wit/deps/session/session.wit
 check crates/agent/auxiliary/net-transport/wit/world.wit wit/deps/net-transport/world.wit
 wasm-tools component wit "$browser/wit" >/dev/null
 printf 'Browser Use world resolves; Agent, Host, Session, and net-transport WIT mirrors match.\n'

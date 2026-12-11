@@ -17,8 +17,8 @@ check() {
 # Compare the shared interfaces without treating guest-owned world selection as canonical.
 check crates/agent/wit/wit/agent.wit wit/deps/agent/agent.wit
 check crates/agent/wit/framed/agent.wit wit/deps/agent-framed/agent.wit
-check crates/host/wit/host.wit wit/deps/host/host.wit
-check crates/session/wit/session.wit wit/deps/session/session.wit
+check crates/agent/wit/host/host.wit wit/deps/host/host.wit
+check crates/agent/wit/session/session.wit wit/deps/session/session.wit
 check crates/agent/auxiliary/process/wit/world.wit wit/deps/process/world.wit
 check crates/agent/auxiliary/fs-lister/wit/world.wit wit/deps/fs-lister/world.wit
 wasm-tools component wit "$root/wit" >/dev/null

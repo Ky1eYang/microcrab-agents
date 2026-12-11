@@ -118,8 +118,8 @@ pub fn build(b: *std.Build) void {
 
         const wit = b.addWriteFiles();
         _ = wit.addCopyFile(b.path("probes/async-probe/wit/world.wit"), "world.wit");
-        _ = wit.addCopyFile(.{ .cwd_relative = b.pathJoin(&.{ core_path, "crates/host/wit/host.wit" }) }, "deps/host/host.wit");
-        _ = wit.addCopyFile(.{ .cwd_relative = b.pathJoin(&.{ core_path, "crates/session/wit/session.wit" }) }, "deps/session/session.wit");
+        _ = wit.addCopyFile(.{ .cwd_relative = b.pathJoin(&.{ core_path, "crates/agent/wit/host/host.wit" }) }, "deps/host/host.wit");
+        _ = wit.addCopyFile(.{ .cwd_relative = b.pathJoin(&.{ core_path, "crates/agent/wit/session/session.wit" }) }, "deps/session/session.wit");
         _ = wit.addCopyFile(.{ .cwd_relative = b.pathJoin(&.{ core_path, "crates/agent/wit/wit/agent.wit" }) }, "deps/agent/agent.wit");
 
         const embed = b.addSystemCommand(&.{

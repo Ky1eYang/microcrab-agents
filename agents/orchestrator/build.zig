@@ -167,8 +167,8 @@ const WitParityStep = struct {
     const pairs = [_]struct { core_rel: []const u8, local_rel: []const u8 }{
         .{ .core_rel = "crates/agent/wit/wit/agent.wit", .local_rel = "wit/deps/agent/agent.wit" },
         .{ .core_rel = "crates/agent/wit/framed/agent.wit", .local_rel = "wit/deps/agent-framed/agent.wit" },
-        .{ .core_rel = "crates/host/wit/host.wit", .local_rel = "wit/deps/host/host.wit" },
-        .{ .core_rel = "crates/session/wit/session.wit", .local_rel = "wit/deps/session/session.wit" },
+        .{ .core_rel = "crates/agent/wit/host/host.wit", .local_rel = "wit/deps/host/host.wit" },
+        .{ .core_rel = "crates/agent/wit/session/session.wit", .local_rel = "wit/deps/session/session.wit" },
         .{ .core_rel = "crates/agent/auxiliary/mcp/wit/world.wit", .local_rel = "wit/deps/mcp/world.wit" },
     };
 
