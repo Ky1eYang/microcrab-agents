@@ -8,8 +8,8 @@ for (const { module: ns, name } of WebAssembly.Module.imports(module)) {
     (imports[ns] ??= {})[name] = () => assert.fail(`unexpected Coding import ${ns}/${name}`);
 }
 const root = '[export]$root';
-const framed = 'microcrab:agent/framed-invoke@0.11.1';
-const content = 'microcrab:agent/tool-content@0.11.1';
+const framed = 'microcrab:agent/framed-invoke@0.12.0';
+const content = 'microcrab:agent/tool-content@0.12.0';
 const invocation = 91;
 const frameSize = 65536;
 const file = Buffer.from('é'.repeat(frameSize + 100));
@@ -51,7 +51,7 @@ Object.assign(imports['microcrab:host/fs@0.2.0'], {
         ok(at, 16, 4);
     },
 });
-imports['microcrab:process/runner@0.1.0'].run = (_spec, at) => {
+imports['microcrab:auxiliary/process@0.12.0'].run = (_spec, at) => {
     const payload = ok(at, 56, 8) + 8;
     if (job) {
         bytes(at + 8, 1)[0] = 1;
@@ -118,8 +118,8 @@ imports['[export]' + framed]['[task-return]invoke-framed'] = (...args) => receiv
 let rejectInit = false;
 let truncated = false;
 let initialized;
-const mutation = 'microcrab:agent/mutation@0.11.0';
-imports['microcrab:fs-lister/lister@0.1.0']['list-batch'] = (paths, count, ...args) => {
+const mutation = 'microcrab:agent/mutation@0.12.0';
+imports['microcrab:auxiliary/fs-lister@0.12.0']['list-batch'] = (paths, count, ...args) => {
     assert.deepEqual([count, getText(paths)], [1, '.']);
     const at = args.at(-1);
     ok(at, 16, 4);

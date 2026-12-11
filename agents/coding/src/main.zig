@@ -23,7 +23,7 @@ comptime {
     @export(postDescribe, .{ .name = "cabi_post_describe" });
     @export(entryInvoke, .{ .name = "[async-lift-stackful]invoke" });
     @export(entryInvokeFramed, .{ .name = invocation.framed_export });
-    @export(entryTravelMutation, .{ .name = "[async-lift-stackful]microcrab:agent/mutation@0.11.0#travel-mutation" });
+    @export(entryTravelMutation, .{ .name = "[async-lift-stackful]microcrab:agent/mutation@0.12.0#travel-mutation" });
 }
 
 const GlobIgnoredValue = union(enum) {

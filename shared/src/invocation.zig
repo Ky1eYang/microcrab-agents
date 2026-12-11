@@ -5,13 +5,13 @@ const codec = @import("codec.zig");
 const wire = @import("imports.zig");
 const legacy = @import("async_abi.zig").wasm;
 
-pub const framed_export = "[async-lift-stackful]microcrab:agent/framed-invoke@0.11.1#invoke-framed";
-const content_module = "microcrab:agent/tool-content@0.11.1";
+pub const framed_export = "[async-lift-stackful]microcrab:agent/framed-invoke@0.12.0#invoke-framed";
+const content_module = "microcrab:agent/tool-content@0.12.0";
 const frame_size = 64 * 1024;
 const TransferError = enum { unavailable, invalid, limit, cancelled };
 const returnFramed = wire.function(
     @typeInfo(@TypeOf(&legacy.@"[task-return]invoke")).Pointer.child,
-    "[export]microcrab:agent/framed-invoke@0.11.1",
+    "[export]microcrab:agent/framed-invoke@0.12.0",
     "[task-return]invoke-framed",
 );
 

@@ -108,12 +108,14 @@ fn addWitTree(b: *std.Build) std.Build.LazyPath {
     const wit = b.addWriteFiles();
     _ = wit.addCopyFile(b.path("wit/world.wit"), "world.wit");
     for ([_][]const u8{
-        "deps/agent/agent.wit",
-        "deps/agent-framed/agent.wit",
+        "deps/agent/essential.wit",
+        "deps/agent/framed.wit",
+        "deps/agent/mutation.wit",
+        "deps/agent/lifecycle.wit",
+        "deps/auxiliary/fs-lister.wit",
+        "deps/auxiliary/process.wit",
         "deps/host/host.wit",
         "deps/session/session.wit",
-        "deps/process/world.wit",
-        "deps/fs-lister/world.wit",
     }) |file| {
         _ = wit.addCopyFile(b.path(b.fmt("wit/{s}", .{file})), file);
     }
@@ -210,8 +212,8 @@ fn addCodingAbiStackful(wasm: *std.Build.Step.Compile, coding_abi: *std.Build.Mo
         "describe",
         "cabi_post_describe",
         "[async-lift-stackful]invoke",
-        "[async-lift-stackful]microcrab:agent/framed-invoke@0.11.1#invoke-framed",
-        "[async-lift-stackful]microcrab:agent/mutation@0.11.0#travel-mutation",
+        "[async-lift-stackful]microcrab:agent/framed-invoke@0.12.0#invoke-framed",
+        "[async-lift-stackful]microcrab:agent/mutation@0.12.0#travel-mutation",
     };
 }
 

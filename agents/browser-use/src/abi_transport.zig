@@ -1,4 +1,4 @@
-//! Typed canonical ABI wrappers for Browser's composed `microcrab:net-transport/transport@0.2.0` imports.
+//! Typed canonical ABI wrappers for Browser's composed `microcrab:auxiliary/net-transport@0.12.0` imports.
 const std = @import("std");
 const agent_abi = @import("agent_abi");
 const observation = @import("observation.zig");
@@ -6,7 +6,7 @@ const wire = agent_abi.imports;
 const types = agent_abi.types;
 const Allocator = std.mem.Allocator;
 
-const transport_module = "microcrab:net-transport/transport@0.2.0";
+const transport_module = "microcrab:auxiliary/net-transport@0.12.0";
 
 pub fn waitReady(id: []const u8) TE!void {
     const raw = wire.function(fn (u32, u32, u32) callconv(.C) void, transport_module, "ws-wait-ready");

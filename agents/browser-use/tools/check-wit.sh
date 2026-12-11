@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Compare the standalone Browser Use Zig WIT inputs with the canonical Core checkout and net-transport. Never rewrite either.
+# Compare the standalone Browser Use Zig WIT inputs with the canonical Core checkout. Never rewrite either.
 set -euo pipefail
 
 if [[ $# -ne 1 ]]; then
@@ -14,10 +14,12 @@ check() {
         return 1
     fi
 }
-check crates/agent/wit/wit/agent.wit wit/deps/agent/agent.wit
-check crates/agent/wit/framed/agent.wit wit/deps/agent-framed/agent.wit
+check crates/agent/wit/agent/essential.wit wit/deps/agent/essential.wit
+check crates/agent/wit/agent/framed.wit wit/deps/agent/framed.wit
+check crates/agent/wit/agent/mutation.wit wit/deps/agent/mutation.wit
+check crates/agent/wit/agent/lifecycle.wit wit/deps/agent/lifecycle.wit
 check crates/agent/wit/host/host.wit wit/deps/host/host.wit
 check crates/agent/wit/session/session.wit wit/deps/session/session.wit
-check crates/agent/auxiliary/net-transport/wit/world.wit wit/deps/net-transport/world.wit
+check crates/agent/wit/auxiliary/net-transport.wit wit/deps/auxiliary/net-transport.wit
 wasm-tools component wit "$browser/wit" >/dev/null
-printf 'Browser Use world resolves; Agent, Host, Session, and net-transport WIT mirrors match.\n'
+printf 'Browser Use world resolves; Agent, Host, Session, and auxiliary WIT mirrors match Core.\n'

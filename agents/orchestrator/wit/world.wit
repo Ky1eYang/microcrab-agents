@@ -1,16 +1,16 @@
 package microcrab:orchestrator@0.1.0;
 
 world orchestrator {
-  include microcrab:agent/agent@0.11.0;
-  import microcrab:agent/tool-content@0.11.1;
-  export microcrab:agent/framed-invoke@0.11.1;
-  import microcrab:mcp/client@0.1.0;
+  include microcrab:agent/essential@0.12.0;
+  import microcrab:agent/tool-content@0.12.0;
+  export microcrab:agent/framed-invoke@0.12.0;
+  import microcrab:auxiliary/mcp@0.12.0;
 }
 
 world orchestrator-outer {
-  include microcrab:agent/agent@0.11.0;
-  import microcrab:agent/tool-content@0.11.1;
-  export microcrab:agent/framed-invoke@0.11.1;
+  include microcrab:agent/essential@0.12.0;
+  import microcrab:agent/tool-content@0.12.0;
+  export microcrab:agent/framed-invoke@0.12.0;
   import microcrab:host/net@0.2.0;
   import microcrab:host/process@0.2.0;
 }

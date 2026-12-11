@@ -1,4 +1,4 @@
-//! Component Model client binding for `microcrab:mcp/client@0.1.0`.
+//! Component Model client binding for `microcrab:auxiliary/mcp@0.12.0`.
 const std = @import("std");
 const agent_abi = @import("agent_abi");
 const types = @import("types.zig");
@@ -7,7 +7,7 @@ const layout = agent_abi.layout;
 const wire = agent_abi.imports;
 const Allocator = std.mem.Allocator;
 
-const mcp_module = "microcrab:mcp/client@0.1.0";
+const mcp_module = "microcrab:auxiliary/mcp@0.12.0";
 
 pub fn connect(scratch: Allocator, spec: types.ConnectSpec) types.Result(types.SessionInfo, types.McpError) {
     const raw = wire.function(fn (u32, u32) callconv(.C) void, mcp_module, "connect");

@@ -1,18 +1,20 @@
 package microcrab:coding@0.6.0;
 
 world coding {
-  include microcrab:agent/agent-with-mutation@0.11.0;
-  import microcrab:agent/tool-content@0.11.1;
-  export microcrab:agent/framed-invoke@0.11.1;
+  include microcrab:agent/essential@0.12.0;
+  export microcrab:agent/mutation@0.12.0;
+  import microcrab:agent/tool-content@0.12.0;
+  export microcrab:agent/framed-invoke@0.12.0;
   import microcrab:host/fs@0.2.0;
-  import microcrab:fs-lister/lister@0.1.0;
-  import microcrab:process/runner@0.1.0;
+  import microcrab:auxiliary/fs-lister@0.12.0;
+  import microcrab:auxiliary/process@0.12.0;
 }
 
 world coding-outer {
-  include microcrab:agent/agent-with-mutation@0.11.0;
-  import microcrab:agent/tool-content@0.11.1;
-  export microcrab:agent/framed-invoke@0.11.1;
+  include microcrab:agent/essential@0.12.0;
+  export microcrab:agent/mutation@0.12.0;
+  import microcrab:agent/tool-content@0.12.0;
+  export microcrab:agent/framed-invoke@0.12.0;
   import microcrab:host/fs@0.2.0;
   import microcrab:host/fs-async@0.2.0;
   import microcrab:host/process@0.2.0;

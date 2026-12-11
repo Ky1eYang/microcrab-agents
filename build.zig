@@ -120,7 +120,7 @@ pub fn build(b: *std.Build) void {
         _ = wit.addCopyFile(b.path("probes/async-probe/wit/world.wit"), "world.wit");
         _ = wit.addCopyFile(.{ .cwd_relative = b.pathJoin(&.{ core_path, "crates/agent/wit/host/host.wit" }) }, "deps/host/host.wit");
         _ = wit.addCopyFile(.{ .cwd_relative = b.pathJoin(&.{ core_path, "crates/agent/wit/session/session.wit" }) }, "deps/session/session.wit");
-        _ = wit.addCopyFile(.{ .cwd_relative = b.pathJoin(&.{ core_path, "crates/agent/wit/wit/agent.wit" }) }, "deps/agent/agent.wit");
+        _ = wit.addCopyFile(.{ .cwd_relative = b.pathJoin(&.{ core_path, "crates/agent/wit/agent/essential.wit" }) }, "deps/agent/essential.wit");
 
         const embed = b.addSystemCommand(&.{
             "wasm-tools", "component", "embed", "--world", "async-probe", "--encoding", "utf8",

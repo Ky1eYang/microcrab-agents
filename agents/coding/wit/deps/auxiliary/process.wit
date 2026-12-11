@@ -1,9 +1,11 @@
-package microcrab:process@0.1.0;
+package microcrab:auxiliary@0.12.0;
 
-interface runner {
+@since(version = 0.12.0)
+interface process {
   use microcrab:host/types@0.2.0.{host-error};
   use microcrab:host/process@0.2.0.{process-spec, process-handle};
 
+  @since(version = 0.12.0)
   enum stage {
     spawn,
     wait-for-state,
@@ -12,11 +14,13 @@ interface runner {
     release,
   }
 
+  @since(version = 0.12.0)
   record process-error {
     stage: stage,
     host: host-error,
   }
 
+  @since(version = 0.12.0)
   record short-result {
     exit-code: option<s32>,
     failed-message: option<string>,
@@ -24,6 +28,7 @@ interface runner {
     stderr: list<u8>,
   }
 
+  @since(version = 0.12.0)
   record job-handoff {
     process: process-handle,
     initial-stdout: list<u8>,
@@ -32,11 +37,13 @@ interface runner {
     include-initial: bool,
   }
 
+  @since(version = 0.12.0)
   variant run-outcome {
     final(short-result),
     job(job-handoff),
   }
 
+  @since(version = 0.12.0)
   record observe-options {
     yield-ms: u64,
     final-bytes: u32,
@@ -44,6 +51,7 @@ interface runner {
     allow-short-release: bool,
   }
 
+  @since(version = 0.12.0)
   variant probe-result {
     exited(option<s32>),
     timed-out,
@@ -51,12 +59,10 @@ interface runner {
     spawn-error(host-error),
   }
 
+  @since(version = 0.12.0)
   ping: func(input: string) -> string;
+  @since(version = 0.12.0)
   run: async func(spec: process-spec, options: observe-options) -> result<run-outcome, process-error>;
+  @since(version = 0.12.0)
   probe: async func(spec: process-spec, timeout-ms: u64) -> probe-result;
-}
-
-world process {
-  import microcrab:host/process@0.2.0;
-  export runner;
 }

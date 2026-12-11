@@ -64,17 +64,19 @@ pub fn build(b: *std.Build) void {
         "describe",
         "cabi_post_describe",
         "[async-lift-stackful]invoke",
-        "[async-lift-stackful]microcrab:agent/framed-invoke@0.11.1#invoke-framed",
+        "[async-lift-stackful]microcrab:agent/framed-invoke@0.12.0#invoke-framed",
     };
 
     const wit = b.addWriteFiles();
     for ([_][]const u8{
         "world.wit",
-        "deps/agent/agent.wit",
-        "deps/agent-framed/agent.wit",
+        "deps/agent/essential.wit",
+        "deps/agent/framed.wit",
+        "deps/agent/mutation.wit",
+        "deps/agent/lifecycle.wit",
+        "deps/auxiliary/mcp.wit",
         "deps/host/host.wit",
         "deps/session/session.wit",
-        "deps/mcp/world.wit",
     }) |file| {
         _ = wit.addCopyFile(b.path(b.fmt("wit/{s}", .{file})), file);
     }
@@ -165,11 +167,13 @@ const WitParityStep = struct {
     core_path: []const u8,
 
     const pairs = [_]struct { core_rel: []const u8, local_rel: []const u8 }{
-        .{ .core_rel = "crates/agent/wit/wit/agent.wit", .local_rel = "wit/deps/agent/agent.wit" },
-        .{ .core_rel = "crates/agent/wit/framed/agent.wit", .local_rel = "wit/deps/agent-framed/agent.wit" },
+        .{ .core_rel = "crates/agent/wit/agent/essential.wit", .local_rel = "wit/deps/agent/essential.wit" },
+        .{ .core_rel = "crates/agent/wit/agent/framed.wit", .local_rel = "wit/deps/agent/framed.wit" },
+        .{ .core_rel = "crates/agent/wit/agent/mutation.wit", .local_rel = "wit/deps/agent/mutation.wit" },
+        .{ .core_rel = "crates/agent/wit/agent/lifecycle.wit", .local_rel = "wit/deps/agent/lifecycle.wit" },
+        .{ .core_rel = "crates/agent/wit/auxiliary/mcp.wit", .local_rel = "wit/deps/auxiliary/mcp.wit" },
         .{ .core_rel = "crates/agent/wit/host/host.wit", .local_rel = "wit/deps/host/host.wit" },
         .{ .core_rel = "crates/agent/wit/session/session.wit", .local_rel = "wit/deps/session/session.wit" },
-        .{ .core_rel = "crates/agent/auxiliary/mcp/wit/world.wit", .local_rel = "wit/deps/mcp/world.wit" },
     };
 
     fn create(b: *std.Build, core_path: []const u8) *WitParityStep {

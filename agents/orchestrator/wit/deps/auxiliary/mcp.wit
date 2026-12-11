@@ -1,6 +1,8 @@
-package microcrab:mcp@0.1.0;
+package microcrab:auxiliary@0.12.0;
 
-interface client {
+@since(version = 0.12.0)
+interface mcp {
+  @since(version = 0.12.0)
   enum error-code {
     invalid-request,
     unsupported,
@@ -16,6 +18,7 @@ interface client {
     io,
   }
 
+  @since(version = 0.12.0)
   record mcp-error {
     code: error-code,
     status: option<u16>,
@@ -23,6 +26,7 @@ interface client {
     retryable: bool,
   }
 
+  @since(version = 0.12.0)
   record http-config {
     endpoint: string,
     protocol-version: option<string>,
@@ -30,6 +34,7 @@ interface client {
     max-response-bytes: option<u32>,
   }
 
+  @since(version = 0.12.0)
   record stdio-config {
     program: string,
     args: list<string>,
@@ -39,17 +44,20 @@ interface client {
     max-response-bytes: option<u32>,
   }
 
+  @since(version = 0.12.0)
   variant transport-config {
     streamable-http(http-config),
     stdio(stdio-config),
   }
 
+  @since(version = 0.12.0)
   record header-token-auth {
     header-name: string,
     prefix: option<string>,
     token: string,
   }
 
+  @since(version = 0.12.0)
   record oauth-client-config {
     client-id: string,
     client-secret: string,
@@ -58,12 +66,14 @@ interface client {
     %resource: option<string>,
   }
 
+  @since(version = 0.12.0)
   variant auth-config {
     none,
     header-token(header-token-auth),
     oauth-client-credentials(oauth-client-config),
   }
 
+  @since(version = 0.12.0)
   record connect-spec {
     transport: transport-config,
     auth: auth-config,
@@ -71,6 +81,7 @@ interface client {
     client-version: string,
   }
 
+  @since(version = 0.12.0)
   record session-info {
     connection-id: string,
     protocol-version: string,
@@ -79,20 +90,22 @@ interface client {
     capabilities-json: string,
   }
 
+  @since(version = 0.12.0)
   connect: async func(spec: connect-spec) -> result<session-info, mcp-error>;
+  @since(version = 0.12.0)
   list-tools: async func(connection-id: string, cursor: option<string>) -> result<string, mcp-error>;
+  @since(version = 0.12.0)
   call-tool: async func(connection-id: string, name: string, arguments-json: string) -> result<string, mcp-error>;
+  @since(version = 0.12.0)
   list-resources: async func(connection-id: string, cursor: option<string>) -> result<string, mcp-error>;
+  @since(version = 0.12.0)
   read-resource: async func(connection-id: string, uri: string) -> result<string, mcp-error>;
+  @since(version = 0.12.0)
   list-prompts: async func(connection-id: string, cursor: option<string>) -> result<string, mcp-error>;
+  @since(version = 0.12.0)
   get-prompt: async func(connection-id: string, name: string, arguments-json: option<string>) -> result<string, mcp-error>;
+  @since(version = 0.12.0)
   ping: async func(connection-id: string) -> result<_, mcp-error>;
+  @since(version = 0.12.0)
   close: async func(connection-id: string) -> result<_, mcp-error>;
-}
-
-world mcp {
-  import microcrab:host/net@0.2.0;
-  import microcrab:host/process@0.2.0;
-  import microcrab:session/session@0.6.0;
-  export client;
 }

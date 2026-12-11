@@ -1,4 +1,4 @@
-//! Stackful Component Model client binding for `microcrab:process/runner@0.1.0`.
+//! Stackful Component Model client binding for `microcrab:auxiliary/process@0.12.0`.
 const std = @import("std");
 const agent_abi = @import("agent_abi");
 const types = @import("types.zig");
@@ -7,7 +7,7 @@ const layout = agent_abi.layout;
 const wire = agent_abi.imports;
 const Allocator = std.mem.Allocator;
 
-const runner_module = "microcrab:process/runner@0.1.0";
+const runner_module = "microcrab:auxiliary/process@0.12.0";
 
 pub const ProcessStage = enum {
     spawn,
