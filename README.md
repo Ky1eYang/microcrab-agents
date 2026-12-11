@@ -88,6 +88,22 @@ and single-file `patch` default to Ask in PLAN, and `apply_patch` is denied.
 Host permissions apply in both modes. Default promotion requires separate
 Runtime/Server acceptance.
 
+On Windows, add `-Dcore` if you also want WIT drift checking. Composed release
+artifacts are released cleanly alongside a checksummed `manifest.json` (conforming to `microcrab-core`'s `docs/agent-release-manifest.schema.json`) using:
+
+```sh
+python3 scripts/generate-release-manifest.py \
+  --release-version v0.6.4 \
+  --source-commit "$(git rev-parse HEAD)" \
+  --core-commit "$(git -C ../microcrab-core rev-parse HEAD)" \
+  --output dist/manifest.json \
+  --sha256sums dist/SHA256SUMS.txt \
+  --artifact coding=zig-out/coding.component.wasm \
+  --artifact browser-use=zig-out/browser-use.component.wasm \
+  --artifact comux=zig-out/comux.component.wasm \
+  --artifact orchestrator=zig-out/orchestrator.component.wasm
+```
+
 ## Contributing and license
 
 See [Contributing](CONTRIBUTING.md) and the [security policy](SECURITY.md).
