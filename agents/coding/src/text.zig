@@ -64,6 +64,18 @@ pub fn operationFailure(err: types.OperationError) ToolFailure {
     };
 }
 
+fn sessionFailure(err: types.SessionError) ToolFailure {
+    return .{
+        .kind = switch (err.code) {
+            .cancelled => .cancelled,
+            else => .failed,
+        },
+        .code = @tagName(err.code),
+        .message = err.message,
+        .retryable = false,
+    };
+}
+
 pub fn invalid(message: []const u8) ToolFailure {
     return operationFailure(.{ .code = .invalid_request, .message = message });
 }
@@ -379,13 +391,63 @@ fn refreshPlan(scratch: Allocator, host: anytype, path: []const u8, pre_version:
     };
 }
 
-fn planOwnership(scratch: Allocator, original: []const u8, facts: types.CallFacts) Allocator.Error!Result(plan.Verified, ToolFailure) {
-    const verified = plan.verify(scratch, original, facts.session_id) catch |err| switch (err) {
+const PlanOwnership = struct {
+    verified: plan.Verified,
+    allow_other_session: bool,
+};
+
+fn sanitizeConfirmationReason(scratch: Allocator, raw: []const u8) Allocator.Error![]const u8 {
+    var out = std.ArrayList(u8).init(scratch);
+    for (raw) |ch| {
+        if (out.items.len >= 1024) break;
+        if (ch < 0x20 or ch == 0x7f) {
+            try out.append(' ');
+        } else {
+            try out.append(ch);
+        }
+    }
+    var end = out.items.len;
+    while (end > 0 and (out.items[end - 1] & 0xC0) == 0x80) : (end -= 1) {}
+    if (end > 0 and std.unicode.utf8ByteSequenceLength(out.items[end - 1]) catch 1 > out.items.len - (end - 1)) {
+        end -= 1;
+    }
+    return out.items[0..end];
+}
+
+fn planOwnership(
+    scratch: Allocator,
+    bridge: anytype,
+    path: []const u8,
+    original: []const u8,
+    facts: types.CallFacts,
+) Allocator.Error!Result(PlanOwnership, ToolFailure) {
+    const parsed = plan.inspect(scratch, original) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.MalformedHeader => return .{ .err = planDenied("existing Markdown has no valid PLAN ownership metadata") },
-        error.OtherSession => return .{ .err = planDenied("plan frontmatter belongs to a different Session") },
     };
-    return .{ .ok = verified };
+    const verified: plan.Verified = .{
+        .body = parsed.body,
+        .edited_at_unix_ms = parsed.edited_at_unix_ms,
+    };
+    if (std.mem.eql(u8, parsed.owner_session_id, facts.session_id)) {
+        return .{ .ok = .{ .verified = verified, .allow_other_session = false } };
+    }
+    const raw_reason = try std.fmt.allocPrint(
+        scratch,
+        "PLAN file '{s}' is owned by another Session ({s}); confirm editing across Sessions",
+        .{ path, parsed.owner_session_id },
+    );
+    const reason = try sanitizeConfirmationReason(scratch, raw_reason);
+    return switch (mutation.confirmConditional(scratch, bridge, "coding.plan.other-session", reason)) {
+        .ok => |approved| if (approved)
+            .{ .ok = .{ .verified = verified, .allow_other_session = true } }
+        else
+            .{ .err = planDenied("plan frontmatter belongs to a different Session") },
+        .err => |err| if (err.code == .denied)
+            .{ .err = planDenied("plan frontmatter belongs to a different Session") }
+        else
+            .{ .err = sessionFailure(err) },
+    };
 }
 
 fn preparePlan(scratch: Allocator, content: []const u8, facts: types.CallFacts) Allocator.Error!Result(plan.Prepared, ToolFailure) {
@@ -444,6 +506,7 @@ fn writeFile(scratch: Allocator, host: anytype, path: []const u8, content: []con
                 return .{ .err = operationFailure(err) };
             },
         };
+        var allow_other_session = false;
         if (obs.exists) {
             if (obs.bytes > max_bytes) {
                 return .{ .err = invalid("overwrite of existing file exceeding 1 MiB is rejected to preserve reversibility") };
@@ -464,11 +527,12 @@ fn writeFile(scratch: Allocator, host: anytype, path: []const u8, content: []con
                 return .{ .err = operationFailure(.{ .code = .conflict, .message = "file content changed before write; retry write" }) };
             }
             if (facts) |admitted| {
-                const verified = switch (try planOwnership(scratch, observed_read.raw_content, admitted)) {
+                const ownership = switch (try planOwnership(scratch, bridge, path, observed_read.raw_content, admitted)) {
                     .ok => |value| value,
                     .err => |denied| return .{ .err = denied },
                 };
-                if (admitted.observed_at_unix_ms <= verified.edited_at_unix_ms) {
+                allow_other_session = ownership.allow_other_session;
+                if (admitted.observed_at_unix_ms <= ownership.verified.edited_at_unix_ms) {
                     return .{ .err = operationFailure(.{ .code = .conflict, .message = "PLAN overwrite requires a newer invocation timestamp" }) };
                 }
             }
@@ -502,7 +566,11 @@ fn writeFile(scratch: Allocator, host: anytype, path: []const u8, content: []con
             .before_version = if (obs.exists) obs.version.? else null,
             .after_version = final_version,
             .before_blob = before_blob,
-            .plan_facts = if (facts) |admitted| .{ .session_id = admitted.session_id, .observed_at_unix_ms = admitted.observed_at_unix_ms } else null,
+            .plan_facts = if (facts) |admitted| .{
+                .session_id = admitted.session_id,
+                .observed_at_unix_ms = admitted.observed_at_unix_ms,
+                .allow_other_session = allow_other_session,
+            } else null,
             .prev_controlled = prev_controlled,
             .post_controlled = post_controlled,
         }, .{});
@@ -552,11 +620,11 @@ fn writeFile(scratch: Allocator, host: anytype, path: []const u8, content: []con
                 .ok => |out| out,
                 .err => |read_err| return .{ .err = operationFailure(read_err) },
             };
-            const verified = switch (try planOwnership(scratch, original.raw_content, admitted)) {
+            const ownership = switch (try planOwnership(scratch, bridge, path, original.raw_content, admitted)) {
                 .ok => |value| value,
                 .err => |denied| return .{ .err = denied },
             };
-            if (admitted.observed_at_unix_ms <= verified.edited_at_unix_ms)
+            if (admitted.observed_at_unix_ms <= ownership.verified.edited_at_unix_ms)
                 return .{ .err = operationFailure(.{ .code = .conflict, .message = "PLAN overwrite requires a newer invocation timestamp" }) };
         }
         break :blk .{ .version = cur.version };
@@ -611,10 +679,11 @@ fn replace(scratch: Allocator, host: anytype, path: []const u8, expected: []cons
         .message = "file content changed since expected_hash; reread the file before retrying",
     }) };
 
-    const verified = if (facts) |admitted| switch (try planOwnership(scratch, original.raw_content, admitted)) {
+    const ownership = if (facts) |admitted| switch (try planOwnership(scratch, bridge, path, original.raw_content, admitted)) {
         .ok => |value| value,
         .err => |err| return .{ .err = err },
     } else null;
+    const verified = if (ownership) |o| o.verified else null;
     const body = if (verified) |header| header.body else original.raw_content;
 
     var workspace: LiteralWorkspace = .{};
@@ -700,7 +769,11 @@ fn replace(scratch: Allocator, host: anytype, path: []const u8, expected: []cons
             .after_version = final_version,
             .inverse_span = inline_span,
             .before_blob = before_blob,
-            .plan_facts = if (facts) |admitted| .{ .session_id = admitted.session_id, .observed_at_unix_ms = admitted.observed_at_unix_ms } else null,
+            .plan_facts = if (facts) |admitted| .{
+                .session_id = admitted.session_id,
+                .observed_at_unix_ms = admitted.observed_at_unix_ms,
+                .allow_other_session = if (ownership) |o| o.allow_other_session else false,
+            } else null,
             .prev_controlled = prev_controlled,
             .post_controlled = post_controlled,
         }, .{});

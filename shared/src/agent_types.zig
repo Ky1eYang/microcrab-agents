@@ -109,3 +109,50 @@ pub const TravelFailure = struct {
     message: []const u8,
 };
 pub const TravelResult = Result(void, TravelFailure);
+
+pub const CompactTrigger = enum { user, auto, self_triggered };
+pub const EpochReason = enum { compact, rollback, environment_refresh, protocol_change };
+pub const CompactSummaryEvent = struct {
+    trigger: CompactTrigger,
+    summary: []const u8,
+    instructions: ?[]const u8,
+    hint_json: ?[]const u8,
+};
+pub const EnterEpochEvent = struct {
+    epoch_id: u64,
+    reason: EpochReason,
+};
+pub const SessionRestoredEvent = struct {
+    epoch_id: u64,
+};
+pub const SessionCloseEvent = struct {
+    epoch_id: u64,
+};
+pub const TurnEndedEvent = struct {
+    epoch_id: u64,
+    turn_id: u64,
+};
+pub const ModeChangedEvent = struct {
+    from_mode: ?[]const u8,
+    to_mode: []const u8,
+};
+pub const LifecycleEvent = union(enum) {
+    after_compact_summary: CompactSummaryEvent,
+    before_enter_epoch: EnterEpochEvent,
+    on_session_restored: SessionRestoredEvent,
+    before_session_close: SessionCloseEvent,
+    on_turn_ended: TurnEndedEvent,
+    on_mode_changed: ModeChangedEvent,
+};
+pub const CompactDecision = struct {
+    summary: ?[]const u8 = null,
+};
+pub const LifecycleOutcome = union(enum) {
+    ack: void,
+    compact: CompactDecision,
+};
+pub const LifecycleFailure = struct {
+    code: []const u8,
+    message: []const u8,
+};
+pub const LifecycleResult = Result(LifecycleOutcome, LifecycleFailure);

@@ -1,0 +1,11 @@
+//! Portable declarations and wasm32 boundary for CoMux Agent.
+const agent_abi = @import("agent_abi");
+pub const types = @import("types.zig");
+pub const host = @import("host.zig");
+pub const process_runner = @import("process_runner.zig");
+pub const session = agent_abi.session;
+pub const async_abi = agent_abi.async_abi;
+pub const invocation = agent_abi.invocation;
+pub const codec = agent_abi.codec;
+pub const layout = agent_abi.layout;
+pub const wasm_abi = agent_abi.wasm_abi;

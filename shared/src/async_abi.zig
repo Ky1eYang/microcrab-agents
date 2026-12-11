@@ -309,6 +309,40 @@ pub const mutation_wasm = if (builtin.cpu.arch == .wasm32 and builtin.os.tag == 
     }
 } else struct {};
 
+/// Separate optional Canonical ABI intrinsics for `microcrab:agent/lifecycle@0.11.2`.
+/// Kept outside `wasm` so agents that do not export `lifecycle` never import this symbol.
+pub const lifecycle_wasm = if (builtin.cpu.arch == .wasm32 and builtin.os.tag == .freestanding) struct {
+    pub extern "[export]microcrab:agent/lifecycle@0.11.2" fn @"[task-return]on-event"(
+        tag: u32,
+        p1: u32,
+        p2: u32,
+        p3: u32,
+        p4: u32,
+    ) callconv(.C) void;
+
+    pub fn returnAck() void {
+        @"[task-return]on-event"(0, 0, 0, 0, 0);
+    }
+
+    pub fn returnCompact(summary: ?[]const u8) void {
+        if (summary) |text| {
+            @"[task-return]on-event"(0, 1, 1, slicePtr(text), @intCast(text.len));
+        } else {
+            @"[task-return]on-event"(0, 1, 0, 0, 0);
+        }
+    }
+
+    pub fn returnFailure(code: []const u8, message: []const u8) void {
+        @"[task-return]on-event"(
+            1,
+            slicePtr(code),
+            @intCast(code.len),
+            slicePtr(message),
+            @intCast(message.len),
+        );
+    }
+} else struct {};
+
 test "async abi bit helpers match canonical abi constants" {
     try std.testing.expectEqual(@as(u32, 0x22), callbackWait(2));
     try std.testing.expectEqual(@as(u32, 0x33), callbackPoll(3));
@@ -318,4 +352,20 @@ test "async abi bit helpers match canonical abi constants" {
     try std.testing.expectEqual(@as(u32, 1), streamCount(0x10));
     try std.testing.expectEqual(@as(u32, 7), handleReadable((@as(u64, 9) << 32) | 7));
     try std.testing.expectEqual(@as(u32, 9), handleWritable((@as(u64, 9) << 32) | 7));
+}
+
+test "lifecycle abi types compile and construct cleanly" {
+    const ev = types.LifecycleEvent{
+        .after_compact_summary = .{
+            .trigger = .self_triggered,
+            .summary = "summary",
+            .instructions = "inst",
+            .hint_json = "{}",
+        },
+    };
+    try std.testing.expectEqual(types.CompactTrigger.self_triggered, ev.after_compact_summary.trigger);
+    const ack = types.LifecycleResult{ .ok = .{ .ack = {} } };
+    try std.testing.expect(ack == .ok);
+    const compact = types.LifecycleResult{ .ok = .{ .compact = .{ .summary = "rewritten" } } };
+    try std.testing.expectEqualStrings("rewritten", compact.ok.compact.summary.?);
 }

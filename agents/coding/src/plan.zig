@@ -139,9 +139,13 @@ pub const Verified = struct {
     edited_at_unix_ms: u64,
 };
 
-// PLAN permissions are based on the stored fields and the admitted Session.
-// These fields provide no proof against actors already authorized to edit the file.
-pub fn verify(scratch: Allocator, content: []const u8, session_id: []const u8) (ParseError || error{OtherSession})!Verified {
+pub const Parsed = struct {
+    owner_session_id: []const u8,
+    body: []const u8,
+    edited_at_unix_ms: u64,
+};
+
+pub fn inspect(scratch: Allocator, content: []const u8) ParseError!Parsed {
     if (std.mem.indexOfScalar(u8, content, 0) != null) return error.MalformedHeader;
     const header = try Header.parse(content);
     var fields: Fields = .{ .rest = header.fields };
@@ -168,8 +172,15 @@ pub fn verify(scratch: Allocator, content: []const u8, session_id: []const u8) (
     }
     const id = owner orelse return error.MalformedHeader;
     const edited_at_unix_ms = time orelse return error.MalformedHeader;
-    if (!eq(u8, id, session_id)) return error.OtherSession;
-    return .{ .body = header.body, .edited_at_unix_ms = edited_at_unix_ms };
+    return .{ .owner_session_id = id, .body = header.body, .edited_at_unix_ms = edited_at_unix_ms };
+}
+
+// PLAN permissions are based on the stored fields and the admitted Session.
+// These fields provide no proof against actors already authorized to edit the file.
+pub fn verify(scratch: Allocator, content: []const u8, session_id: []const u8) (ParseError || error{OtherSession})!Verified {
+    const parsed = try inspect(scratch, content);
+    if (!eq(u8, parsed.owner_session_id, session_id)) return error.OtherSession;
+    return .{ .body = parsed.body, .edited_at_unix_ms = parsed.edited_at_unix_ms };
 }
 
 pub const Prepared = struct {

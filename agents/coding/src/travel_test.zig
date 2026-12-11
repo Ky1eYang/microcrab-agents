@@ -25,6 +25,8 @@ const MemoryHost = struct {
     partial_move_once: bool = false,
     fail_second_mutate: bool = false,
     mutate_count: usize = 0,
+    confirm_reply: ?bool = true,
+    confirm_calls: usize = 0,
     allocator: Allocator,
 
     fn init(allocator: Allocator) MemoryHost {
@@ -147,6 +149,13 @@ const MemoryHost = struct {
         host: *MemoryHost,
 
         pub fn eval(self: @This(), scratch: Allocator, script: []const u8, args_json: ?[]const u8) types.Result([]const u8, types.SessionError) {
+            if (std.mem.eql(u8, script, "session::confirm_conditional(args.claim, args.reason)")) {
+                self.host.confirm_calls += 1;
+                if (self.host.confirm_reply) |approved| {
+                    return .{ .ok = if (approved) "true" else "false" };
+                }
+                return .{ .err = .{ .code = .unavailable, .message = "unavailable" } };
+            }
             if (std.mem.eql(u8, script, "mutation::controlled_state()")) {
                 var out = std.ArrayList(u8).init(scratch);
                 out.append('{') catch unreachable;
@@ -523,4 +532,57 @@ test "apply_patch partial failure and normal multi-op round-trip cleanly through
     try testing.expect(host.files.get("old.txt") == null);
     try testing.expectEqualStrings("moved\n", host.files.get("dest.txt").?);
     try testing.expect(host.files.get("del.txt") == null);
+}
+
+test "PLAN cross-session edit persists allow_other_session and Undo/Redo replay honors it" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const s = arena.allocator();
+    var host = MemoryHost.init(s);
+    const adapter = host.hostInterface();
+
+    const other_plan = "---\nsession_id: \"session-other\"\nedited_at_unix_ms: \"50\"\n---\n# Plan\nOld step.\n";
+    const ver1 = try host.setFile("plans/cross.md", other_plan);
+    const facts: types.CallFacts = .{ .session_id = "session-cur", .admitted_mode = "plan", .observed_at_unix_ms = 200 };
+    const edit_args = try std.json.stringifyAlloc(s, .{
+        .path = "plans/cross.md",
+        .expected_hash = ver1,
+        .old_string = "Old step.",
+        .new_string = "Approved step.",
+    }, .{});
+    const res = text.invoke(s, "edit", edit_args, adapter, facts);
+    try testing.expect(res == .ok and host.checkpoint_submitted);
+    try testing.expectEqual(@as(usize, 1), host.confirm_calls);
+    try testing.expect(std.mem.indexOf(u8, host.files.get("plans/cross.md").?, "Approved step.") != null);
+
+    const before_sha = host.last_before_sha.?;
+    const after_sha = host.last_after_sha.?;
+    const ev = host.last_evidence;
+
+    // Undo restores original other-session plan.
+    const u = travel.travelMutationWith(s, .{
+        .direction = .undo,
+        .invocation = .{ .epoch_id = 0, .turn_id = 1, .round_id = 1, .call_id = "p-cross", .tool_name = "edit" },
+        .arguments_json = edit_args,
+        .result_json = res.ok,
+        .before_sha256 = before_sha,
+        .after_sha256 = after_sha,
+        .evidence = ev,
+    }, adapter, adapter.session);
+    try testing.expect(u == .ok);
+    try testing.expectEqualStrings(other_plan, host.files.get("plans/cross.md").?);
+
+    // Redo replays the confirmed cross-session edit without failing on OtherSession.
+    const r = travel.travelMutationWith(s, .{
+        .direction = .redo,
+        .invocation = .{ .epoch_id = 0, .turn_id = 1, .round_id = 1, .call_id = "p-cross", .tool_name = "edit" },
+        .arguments_json = edit_args,
+        .result_json = res.ok,
+        .before_sha256 = before_sha,
+        .after_sha256 = after_sha,
+        .evidence = ev,
+    }, adapter, adapter.session);
+    try testing.expect(r == .ok);
+    try testing.expect(std.mem.indexOf(u8, host.files.get("plans/cross.md").?, "Approved step.") != null);
+    try testing.expect(std.mem.indexOf(u8, host.files.get("plans/cross.md").?, "session_id: \"session-cur\"") != null);
 }

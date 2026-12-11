@@ -71,7 +71,7 @@ pub fn run(scratch: Allocator, spec: types.ProcessSpec, options: ObserveOptions)
 
 pub fn probe(scratch: Allocator, spec: types.ProcessSpec, timeout_ms: u64) ProbeResult {
     const raw = wire.function(
-        fn (u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u64, u32) callconv(.C) void,
+        fn (u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u64, u32) callconv(.C) void,
         runner_module,
         "probe",
     );
@@ -93,6 +93,7 @@ pub fn probe(scratch: Allocator, spec: types.ProcessSpec, timeout_ms: u64) Probe
     const pty_rows: u32 = if (spec.pty) |pty| pty.rows else 0;
     const pty_cols: u32 = if (spec.pty) |pty| pty.cols else 0;
     const capture: u32 = @intFromEnum(spec.capture);
+    const detach_descendants: u32 = @intFromBool(spec.detach_descendants);
 
     return wire.call(
         ProbeResult,
@@ -101,6 +102,6 @@ pub fn probe(scratch: Allocator, spec: types.ProcessSpec, timeout_ms: u64) Probe
         wire.slice(spec.program) ++
             .{ args_ptr, args_len, has_cwd } ++
             cwd_slice ++
-            .{ env_ptr, env_len, has_pty, pty_rows, pty_cols, capture, timeout_ms },
+            .{ env_ptr, env_len, has_pty, pty_rows, pty_cols, capture, detach_descendants, timeout_ms },
     );
 }

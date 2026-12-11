@@ -28,6 +28,7 @@ pub const SessionContext = struct {
 pub const PlanFactsSnapshot = struct {
     session_id: []const u8,
     observed_at_unix_ms: u64,
+    allow_other_session: bool = false,
 };
 
 pub const InverseSpan = struct {
@@ -306,6 +307,21 @@ fn evalUnit(
         .ok => .{ .ok = {} },
         .err => |err| .{ .err = err },
     };
+}
+
+pub fn confirmConditional(
+    scratch: Allocator,
+    bridge: anytype,
+    claim: []const u8,
+    reason: []const u8,
+) types.Result(bool, types.SessionError) {
+    const args_json = std.json.stringifyAlloc(scratch, .{
+        .claim = claim,
+        .reason = reason,
+    }, .{}) catch {
+        return .{ .err = .{ .code = .invalid_argument, .message = "failed to encode conditional confirmation arguments" } };
+    };
+    return evalJson(scratch, bridge, bool, "session::confirm_conditional(args.claim, args.reason)", args_json);
 }
 
 pub fn getControlledState(scratch: Allocator, bridge: anytype) types.Result([]ControlledEntry, types.SessionError) {

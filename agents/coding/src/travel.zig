@@ -60,9 +60,12 @@ fn replayTextEdit(
     var body = original_content;
     var header_prefix: []const u8 = "";
     if (plan_facts) |pf| {
-        const verified = try plan.verify(scratch, original_content, pf.session_id);
-        header_prefix = original_content[0 .. original_content.len - verified.body.len];
-        body = verified.body;
+        const verified_body = if (pf.allow_other_session)
+            (try plan.inspect(scratch, original_content)).body
+        else
+            (try plan.verify(scratch, original_content, pf.session_id)).body;
+        header_prefix = original_content[0 .. original_content.len - verified_body.len];
+        body = verified_body;
     }
 
     var items = std.ArrayList(ReplacementItem).init(scratch);
