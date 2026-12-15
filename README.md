@@ -7,6 +7,12 @@ The [Coding Agent](<agents/coding/>) provides Host-scoped coding tools,
 PLAN/BUILD policies, and buffered shell execution. The opt-in
 [Browser Use Agent](<agents/browser-use/README.md>) observes an explicitly supplied
 browser over the selected native Bridge, without controlling its lifecycle.
+In addition, `comux` ([`agents/comux/wit/world.wit`](agents/comux/wit/world.wit))
+and `orchestrator` ([`agents/orchestrator/wit/world.wit`](agents/orchestrator/wit/world.wit))
+are maintained release artifacts targeting `microcrab:agent/essential@0.13.2`
+(`tool-content@0.13.2`, `framed-invoke@0.13.2`) plus `auxiliary/process@0.12.0`
+(`comux-outer`: `host/process@0.2.0`) and `auxiliary/mcp@0.12.0`
+(`orchestrator-outer`: `host/net@0.2.0`, `host/process@0.2.0`) respectively.
 Building this repository does not select or install an Agent in MicroCrab.
 [MicroCrab Core](https://github.com/Ky1eYang/microcrab-core) owns the Runtime and
 the Rust Universal Agent.
@@ -18,7 +24,7 @@ checks use **wasm-tools 1.263.0**; Core drift scripts also use Bash. From the
 repository root:
 
 ```sh
-zig fmt --check build.zig build.zig.zon agents shared
+zig fmt --check build.zig build.zig.zon agents shared probes
 zig build test
 zig build test-wasm
 zig build check-vendored-component -Dprocess-aux=/path/to/process.component.wasm -Dfs-lister-aux=/path/to/fs-lister.component.wasm
@@ -61,8 +67,12 @@ Standalone CI validates the Coding and Browser Use inner Components against
 vendored WIT and exercises the compiled guests with synthetic Host and Session
 imports. The integration checkout supplies the real auxiliary Components for
 outer-world verification with `cargo xtask wasm zig-agents -p coding` and
-`cargo xtask wasm zig-agents -p browser-use`. Runtime acceptance exercises the
-composed Components through Core. See the [ABI notes](docs/zig-coding-abi.md).
+`cargo xtask wasm zig-agents -p browser-use`. Runtime acceptance exercises the composed Components through Core.
+
+For Core's callback-async tests, run `zig build probe-async -Dcore=/path/to/microcrab-core`
+and set `MICROCRAB_ASYNC_PROBE_WASM` to the absolute path of
+`zig-out/async-probe.component.wasm`. This test fixture has its own static
+catalog and stays out of the release manifest.
 
 ## Runtime selection
 
@@ -87,6 +97,26 @@ refresh can leave content written without ownership metadata. The linked shell
 and single-file `patch` default to Ask in PLAN, and `apply_patch` is denied.
 Host permissions apply in both modes. Default promotion requires separate
 Runtime/Server acceptance.
+
+On Windows, add `-Dcore` if you also want WIT drift checking. Composed release
+artifacts are released cleanly alongside a checksummed `manifest.json` (conforming to `microcrab-core`'s `docs/agent-release-manifest.schema.json`) using:
+
+```sh
+python3 scripts/generate-release-manifest.py \
+  --release-version v0.6.19 \
+  --source-commit "$(git rev-parse HEAD)" \
+  --core-commit "$(git -C ../microcrab-core rev-parse HEAD)" \
+  --output dist/manifest.json \
+  --sha256sums dist/SHA256SUMS.txt \
+  --artifact coding=zig-out/coding.component.wasm \
+  --artifact browser-use=zig-out/browser-use.component.wasm \
+  --artifact comux=zig-out/comux.component.wasm \
+  --artifact orchestrator=zig-out/orchestrator.component.wasm
+```
+
+The generator reads package and interface versions from the composed Components.
+Optional `--wit-*` arguments assert the expected versions. Conflicting versions or
+an asserted interface absent from the release cause generation to fail.
 
 ## Contributing and license
 

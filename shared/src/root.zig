@@ -7,3 +7,4 @@ pub const layout = @import("layout.zig");
 pub const codec = @import("codec.zig");
 pub const imports = @import("imports.zig");
 pub const session = @import("session.zig");
+pub const projection = @import("projection.zig");

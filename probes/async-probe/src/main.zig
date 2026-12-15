@@ -16,13 +16,6 @@ extern "microcrab:host/net@0.2.0" fn @"[async-lower]read"(socket_id: u64, max: u
 extern "microcrab:host/net@0.2.0" fn @"[async-lower]write"(socket_id: u64, data_ptr: u32, data_len: u32, ret_ptr: u32) callconv(.C) u32;
 extern "microcrab:host/net@0.2.0" fn @"[async-lower]close-socket"(socket_id: u64, ret_ptr: u32) callconv(.C) u32;
 
-const DescribeResult = extern struct {
-    tag: u8 = 0,
-    _pad: [3]u8 = .{ 0, 0, 0 },
-    ptr: u32 = 0,
-    len: u32 = 0,
-};
-
 const ConnectRet = extern struct {
     tag: u8 = 0,
     _pad0: [7]u8 = .{0} ** 7,
@@ -67,15 +60,14 @@ const HostInfoRet = extern struct {
     f3: u32 = 0,
 };
 
-const CATALOG_JSON =
-    \\[{"name":"async-probe","variables":{},"modes":[{"name":"default","description":"Default probe mode","prompt":"","role":"main_agent","permissions":[]}],"tools":[
+const RESOLVED_JSON = "{\"identity\":" ++ @embedFile("identity.json") ++ ",\"mode\":\"default\",\"availability\":\"ready\",\"variables\":{}}";
+const TOOLS_JSON =
+    \\{"agent":"async-probe","mode":"default","permissions":[{"mode":"default","permissions":[]}],"tools":[
     \\{"name":"probe_connect","description":"Connect TCP socket and stream events","parameters":{"type":"object","properties":{"host":{"type":"string"},"port":{"type":"integer","minimum":1,"maximum":65535}},"required":["host","port"],"additionalProperties":false}},
     \\{"name":"probe_send","description":"Send payload on open connection","parameters":{"type":"object","properties":{"conn_id":{"type":"integer","minimum":1},"payload":{"type":"string"}},"required":["conn_id","payload"],"additionalProperties":false}},
     \\{"name":"probe_stats","description":"Read active producer and callback stats","parameters":{"type":"object","properties":{},"additionalProperties":false}}
-    \\]}]
+    \\]}
 ;
-
-var describe_ret: DescribeResult = .{};
 
 const MAX_CONNS = 32;
 var next_conn_id: u32 = 1;
@@ -520,7 +512,7 @@ fn validateUtf8View(ptr: u32, len: u32) []const u8 {
     return bytes;
 }
 
-fn initStart() callconv(.C) u32 {
+fn createdStart(_: u32) callconv(.C) u32 {
     var info: HostInfoRet = .{};
     @"host-info"(@intFromPtr(&info));
     if (info.tag == 0) {
@@ -528,24 +520,46 @@ fn initStart() callconv(.C) u32 {
     } else {
         freeCabiSlice(info.f2, info.f3);
     }
-    w.returnInitReady();
+    w.returnOnSessionCreatedReady();
     return async_abi.CALLBACK_EXIT;
 }
 
-fn initCallback(_: u32, _: u32, _: u32) callconv(.C) u32 {
+fn completedCallback(_: u32, _: u32, _: u32) callconv(.C) u32 {
     return async_abi.CALLBACK_EXIT;
 }
 
-fn describeSync() callconv(.C) u32 {
-    describe_ret = .{
-        .tag = 0,
-        .ptr = @intFromPtr(CATALOG_JSON.ptr),
-        .len = CATALOG_JSON.len,
+fn resolveStart(agent_ptr: u32, agent_len: u32, mode_ptr: u32, mode_len: u32, boot_ptr: u32, boot_len: u32) callconv(.C) u32 {
+    defer freeCabiSlice(agent_ptr, agent_len);
+    defer freeCabiSlice(mode_ptr, mode_len);
+    defer freeCabiSlice(boot_ptr, boot_len);
+    abi.projection.clear();
+    if (!std.mem.eql(u8, validateUtf8View(agent_ptr, agent_len), "async-probe") or
+        !std.mem.eql(u8, validateUtf8View(mode_ptr, mode_len), "default"))
+    {
+        w.returnResolveErr("Unsupported probe identity or mode");
+        return async_abi.CALLBACK_EXIT;
+    }
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    abi.projection.validateBootstrapObject(arena.allocator(), validateUtf8View(boot_ptr, boot_len)) catch {
+        w.returnResolveErr("Expected a bootstrap object");
+        return async_abi.CALLBACK_EXIT;
     };
-    return @intFromPtr(&describe_ret);
+    abi.projection.store(TOOLS_JSON) catch |err| {
+        w.returnResolveErr(@errorName(err));
+        return async_abi.CALLBACK_EXIT;
+    };
+    w.returnResolveOk(RESOLVED_JSON);
+    return async_abi.CALLBACK_EXIT;
 }
 
-fn describePost(_: u32) callconv(.C) void {}
+fn projectTools() callconv(.C) u32 {
+    return abi.projection.entryProjectTools();
+}
+
+fn postProjectTools(address: u32) callconv(.C) void {
+    abi.projection.postProjectTools(address);
+}
 
 fn invokeStart(name_ptr: u32, name_len: u32, args_ptr: u32, args_len: u32) callconv(.C) u32 {
     defer freeCabiSlice(name_ptr, name_len);
@@ -820,10 +834,12 @@ fn invokeCallback(event_code: u32, p1: u32, p2: u32) callconv(.C) u32 {
 }
 
 comptime {
-    @export(initStart, .{ .name = "[async-lift]init" });
-    @export(initCallback, .{ .name = "[callback][async-lift]init" });
-    @export(describeSync, .{ .name = "describe" });
-    @export(describePost, .{ .name = "cabi_post_describe" });
+    @export(createdStart, .{ .name = "[async-lift]on-session-created" });
+    @export(completedCallback, .{ .name = "[callback][async-lift]on-session-created" });
+    @export(resolveStart, .{ .name = "[async-lift]resolve" });
+    @export(completedCallback, .{ .name = "[callback][async-lift]resolve" });
+    @export(projectTools, .{ .name = "project-tools" });
+    @export(postProjectTools, .{ .name = "cabi_post_project-tools" });
     @export(invokeStart, .{ .name = "[async-lift]invoke" });
     @export(invokeCallback, .{ .name = "[callback][async-lift]invoke" });
 }

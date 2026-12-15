@@ -1,0 +1,19 @@
+[
+  {
+    "name": "browser-use",
+    "modes": [
+      {
+        "name": "observe",
+        "description": "Read-only observation of a browser connection.",
+        "prompt": "",
+        "role": "main_agent"
+      },
+      {
+        "name": "interaction",
+        "description": "Observation plus scoped browser interaction.",
+        "prompt": "",
+        "role": "main_agent"
+      }
+    ]
+  }
+]

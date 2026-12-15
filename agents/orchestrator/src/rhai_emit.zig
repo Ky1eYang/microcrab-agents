@@ -27,6 +27,9 @@ pub const deploy_topology_script =
     \\        interaction: node.interaction
     \\    };
     \\    if "mode" in node && node.mode != () { req.mode = node.mode; }
+    \\    if "model_id" in node && node.model_id != () { req.model_id = node.model_id; }
+    \\    if "context_mode" in node && node.context_mode != () { req.context_mode = node.context_mode; }
+    \\    if "context_k" in node && node.context_k != () { req.context_k = node.context_k; }
     \\    if "references" in node && node.references != () { req.references = node.references; }
     \\    if "auto_allow" in node && node.auto_allow != () { req.auto_allow = node.auto_allow; }
     \\    if "timeout_ms" in node && node.timeout_ms != () { req.timeout_ms = node.timeout_ms; }

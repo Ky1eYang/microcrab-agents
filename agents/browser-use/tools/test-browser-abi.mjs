@@ -7,10 +7,10 @@ const source = await readFile(process.argv[2]);
 const module = await WebAssembly.compile(source);
 const hostInfo = 'microcrab:host/host-info@0.2.0';
 const session = 'microcrab:session/session@0.6.0';
-const netTransport = 'microcrab:net-transport/transport@0.2.0';
+const netTransport = 'microcrab:auxiliary/net-transport@0.12.0';
 const taskReturn = '[export]$root';
-const content = 'microcrab:agent/tool-content@0.11.1';
-const framed = 'microcrab:agent/framed-invoke@0.11.1';
+const content = 'microcrab:agent/tool-content@0.13.2';
+const framed = 'microcrab:agent/framed-invoke@0.13.2';
 const framedExport = '[async-lift-stackful]' + framed + '#invoke-framed';
 const borrow = 73;
 const transportNames = ['http-get', 'ws-open', 'ws-status', 'ws-send', 'ws-close',
@@ -22,10 +22,10 @@ assert.deepEqual(importKeys, [
     ...transportNames.map(name => [netTransport, name, 'function'].join(':')),
     ...['read-arguments', 'write-result', '[resource-drop]invocation'].map(name => content + ':' + name + ':function'),
     '[export]' + framed + ':[task-return]invoke-framed:function',
-    ...['init', 'invoke'].map(name => taskReturn + ':[task-return]' + name + ':function'),
+    ...['on-session-created', 'resolve', 'invoke'].map(name => taskReturn + ':[task-return]' + name + ':function'),
 ].sort(), 'only required functions; no ambient host operations');
 assert.deepEqual(WebAssembly.Module.exports(module).map(item => item.name).sort(), [
-    framedExport, 'memory', 'cabi_realloc', '[async-lift-stackful]init', 'describe', '[async-lift-stackful]invoke', 'cabi_post_describe',
+    framedExport, 'memory', 'cabi_realloc', '[async-lift-stackful]on-session-created', '[async-lift-stackful]resolve', 'project-tools', '[async-lift-stackful]invoke', 'cabi_post_project-tools',
 ].sort(), 'entryless wasm');
 
 let exports;
@@ -42,6 +42,7 @@ let nextHandle = 0;
 const jobs = new Map();
 let connectionJob;
 let initResult;
+let resolveResult;
 let invokeResult;
 let transfer;
 let rejectStream = false;
@@ -85,9 +86,13 @@ function operationOk(out) {
         putText(out + 4, coherent ? hostJson : 'invalid Host JSON');
     } },
     [taskReturn]: {
-        '[task-return]init': (tag, codeAt, codeLen, messageAt, messageLen) => {
-            assert.equal(initResult, undefined, 'init returns exactly once');
+        '[task-return]on-session-created': (tag, codeAt, codeLen, messageAt, messageLen) => {
+            assert.equal(initResult, undefined, 'on-session-created returns exactly once');
             initResult = tag === 0 ? { ready: true } : { code: text(codeAt, codeLen), message: text(messageAt, messageLen) };
+        },
+        '[task-return]resolve': (tag, ptr, len) => {
+            assert.equal(resolveResult, undefined, 'resolve returns exactly once');
+            resolveResult = tag === 0 ? { ok: JSON.parse(text(ptr, len)) } : { err: text(ptr, len) };
         },
         '[task-return]invoke': (tag, variant, ptr, len, field4, field5, field6, ...rest) => {
             assert.equal(invokeResult, undefined, 'invoke returns exactly once');
@@ -301,12 +306,24 @@ function operationOk(out) {
     },
 }));
 
-function describe() {
-    const out = exports.describe();
+function resolveAndProject(agentName = 'browser-use', modeName = 'observe', bootstrap = '{}') {
+    resolveResult = undefined;
+    exports['[async-lift-stackful]resolve'](...alloc(agentName), ...alloc(modeName), ...alloc(bootstrap));
+    assert.notEqual(resolveResult, undefined, 'resolve must return');
+    assert.ok(resolveResult.ok, 'resolve must succeed');
+    const out = exports['project-tools']();
     assert.equal(data().getUint8(out), 0);
-    const value = JSON.parse(atText(out + 4));
-    exports.cabi_post_describe(out);
-    return value;
+    const projection = JSON.parse(atText(out + 4));
+    exports['cabi_post_project-tools'](out);
+    return {
+        name: resolveResult.ok.identity.name,
+        modes: resolveResult.ok.identity.modes.map(m => ({
+            ...m,
+            permissions: projection.permissions.find(p => p.mode === m.name)?.permissions ?? [],
+        })),
+        tools: projection.tools,
+        variables: resolveResult.ok.variables,
+    };
 }
 function invoke(name, args = {}) {
     invokeResult = undefined;
@@ -350,14 +367,17 @@ function cancelConnection(job) {
     active = false; // Mock the auxiliary transport having closed the socket.
 }
 
-exports['[async-lift-stackful]init']();
+exports['[async-lift-stackful]on-session-created'](0);
 assert.equal(initResult.code, 'unsupported_host');
-assert.deepEqual(calls, [], 'unsupported init never calls the transport');
+assert.deepEqual(calls, [], 'unsupported on-session-created never calls the transport');
+resolveResult = undefined;
+exports['[async-lift-stackful]resolve'](...alloc('browser-use'), ...alloc('observe'), ...alloc('{}'));
+assert.ok(resolveResult.err);
 hostJson = JSON.stringify({ capabilities: ['net.resolve', 'net.connect-tcp', 'net.read', 'net.write', 'net.close-socket'] });
 initResult = undefined;
-exports['[async-lift-stackful]init']();
+exports['[async-lift-stackful]on-session-created'](0);
 assert.deepEqual(initResult, { ready: true });
-const [agent] = describe();
+const agent = resolveAndProject();
 assert.equal(agent.name, 'browser-use');
 const expectedTools = ['connect', 'status', 'list_pages', 'snapshot', 'click', 'type_text', 'navigate', 'screenshot', 'press_key',
     'new_tab', 'select_tab', 'history_navigation', 'close_tab', 'scroll', 'find', 'set_checked', 'select_option', 'wait_for', 'webmcp_list', 'webmcp_invoke',
@@ -404,7 +424,7 @@ for (const [index, actions] of [
     expectedTools.map(tool => askInInteraction.includes(tool) ? 'ask' : 'allow'),
 ].entries()) {
     const mode = agent.modes[index];
-    assert.equal(mode.prompt, undefined);
+    assert.equal(mode.prompt, '');
     const base = expectedTools.map((value, i) => ({ agent: 'browser-use', mode: mode.name, tool: { kind: 'exact', value }, action: actions[i] }));
     if (mode.name === 'interaction') base.push({
         agent: 'browser-use', mode: 'interaction', tool: { kind: 'exact', value: 'execute_js' }, action: 'ask',
@@ -421,7 +441,7 @@ for (const example of ['localhost:9222', 'https://browser.example:9222/', 'devto
 }
 assert.deepEqual(calls, [], 'init/describe/unsupported never call web transport');
 
-assert.deepEqual(describe(), [agent]);
+assert.deepEqual(resolveAndProject(), agent);
 coherent = false;
 assert.equal(invoke('connect', endpointArg).code, 'invalid_host_info');
 coherent = true;

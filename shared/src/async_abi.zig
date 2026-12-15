@@ -101,6 +101,18 @@ pub const wasm = if (builtin.cpu.arch == .wasm32 and builtin.os.tag == .freestan
     pub extern "$root" fn @"[subtask-cancel]"(subtask: u32) callconv(.C) u32;
 
     pub extern "[export]$root" fn @"[task-cancel]"() callconv(.C) void;
+    pub extern "[export]$root" fn @"[task-return]resolve"(
+        tag: u32,
+        ptr: u32,
+        len: u32,
+    ) callconv(.C) void;
+    pub extern "[export]$root" fn @"[task-return]on-session-created"(
+        tag: u32,
+        code_ptr: u32,
+        code_len: u32,
+        msg_ptr: u32,
+        msg_len: u32,
+    ) callconv(.C) void;
     pub extern "[export]$root" fn @"[task-return]init"(
         tag: u32,
         code_ptr: u32,
@@ -145,6 +157,28 @@ pub const wasm = if (builtin.cpu.arch == .wasm32 and builtin.os.tag == .freestan
         writable: u32,
     ) callconv(.C) u32;
     pub extern "[export]$root" fn @"[future-drop-writable-1]invoke"(writable: u32) callconv(.C) void;
+
+    pub fn returnResolveOk(json: []const u8) void {
+        @"[task-return]resolve"(0, slicePtr(json), @intCast(json.len));
+    }
+
+    pub fn returnResolveErr(message: []const u8) void {
+        @"[task-return]resolve"(1, slicePtr(message), @intCast(message.len));
+    }
+
+    pub fn returnOnSessionCreatedReady() void {
+        @"[task-return]on-session-created"(0, 0, 0, 0, 0);
+    }
+
+    pub fn returnOnSessionCreatedFailed(code: []const u8, message: []const u8) void {
+        @"[task-return]on-session-created"(
+            1,
+            slicePtr(code),
+            @intCast(code.len),
+            slicePtr(message),
+            @intCast(message.len),
+        );
+    }
 
     pub fn returnInitReady() void {
         @"[task-return]init"(0, 0, 0, 0, 0);
@@ -283,10 +317,10 @@ pub const wasm = if (builtin.cpu.arch == .wasm32 and builtin.os.tag == .freestan
     }
 } else struct {};
 
-/// Separate optional Canonical ABI intrinsics for `microcrab:agent/mutation@0.11.0`.
+/// Separate optional Canonical ABI intrinsics for `microcrab:agent/mutation@0.13.2`.
 /// Kept outside `wasm` so agents that do not export `mutation` never import this symbol.
 pub const mutation_wasm = if (builtin.cpu.arch == .wasm32 and builtin.os.tag == .freestanding) struct {
-    pub extern "[export]microcrab:agent/mutation@0.11.0" fn @"[task-return]travel-mutation"(
+    pub extern "[export]microcrab:agent/mutation@0.13.2" fn @"[task-return]travel-mutation"(
         tag: u32,
         code_ptr: u32,
         code_len: u32,
@@ -309,10 +343,10 @@ pub const mutation_wasm = if (builtin.cpu.arch == .wasm32 and builtin.os.tag == 
     }
 } else struct {};
 
-/// Separate optional Canonical ABI intrinsics for `microcrab:agent/lifecycle@0.11.2`.
+/// Separate optional Canonical ABI intrinsics for `microcrab:agent/lifecycle@0.13.2`.
 /// Kept outside `wasm` so agents that do not export `lifecycle` never import this symbol.
 pub const lifecycle_wasm = if (builtin.cpu.arch == .wasm32 and builtin.os.tag == .freestanding) struct {
-    pub extern "[export]microcrab:agent/lifecycle@0.11.2" fn @"[task-return]on-event"(
+    pub extern "[export]microcrab:agent/lifecycle@0.13.2" fn @"[task-return]on-event"(
         tag: u32,
         p1: u32,
         p2: u32,

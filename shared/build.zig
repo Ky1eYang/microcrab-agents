@@ -31,6 +31,12 @@ pub fn build(b: *std.Build) void {
         .optimize = .Debug,
     });
     tests.dependOn(&b.addRunArtifact(async_abi_tests).step);
+    const projection_tests = b.addTest(.{
+        .root_source_file = b.path("src/projection.zig"),
+        .target = b.host,
+        .optimize = .Debug,
+    });
+    tests.dependOn(&b.addRunArtifact(projection_tests).step);
 
     const abi = b.addExecutable(.{
         .name = "abi-memory",

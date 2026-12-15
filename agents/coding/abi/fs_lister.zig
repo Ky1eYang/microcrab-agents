@@ -1,4 +1,4 @@
-//! `microcrab:fs-lister/lister@0.1.0` ABI wrapper for batched, budgeted directory listing.
+//! `microcrab:auxiliary/fs-lister@0.12.0` ABI wrapper for batched, budgeted directory listing.
 const std = @import("std");
 const agent_abi = @import("agent_abi");
 const types = @import("types.zig");
@@ -7,7 +7,7 @@ const codec = agent_abi.codec;
 const layout = agent_abi.layout;
 const Allocator = std.mem.Allocator;
 
-const lister_module = "microcrab:fs-lister/lister@0.1.0";
+const lister_module = "microcrab:auxiliary/fs-lister@0.12.0";
 
 pub const ListedEntry = struct {
     root_index: u32,

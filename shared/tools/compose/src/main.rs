@@ -2,10 +2,10 @@
 //! Composes one auxiliary Component (for example `net-transport` or `process`)
 //! into a stackful Agent Component while preserving Component Model Async
 //! types, `use` type imports, streams/futures, and optional `mutation` exports.
-use std::{collections::HashMap, env, fs, process};
+use std::{borrow::Cow, collections::HashMap, env, fs, process};
 use wasm_encoder::{
     Alias, Component, ComponentAliasSection, ComponentExportKind, ComponentExportSection,
-    ComponentInstanceSection, ComponentSectionId, RawSection,
+    ComponentInstanceSection, ComponentSection, ComponentSectionId, CustomSection, RawSection,
 };
 use wasmparser::{
     ComponentAlias, ComponentExternalKind, ComponentTypeRef as ParserTypeRef, Parser, Payload,
@@ -388,25 +388,55 @@ fn compose(
 }
 
 fn main() {
-    let args: Vec<String> = env::args().collect();
-    if args.len() < 5 {
+    let mut args = env::args().skip(1);
+    let mut catalog_path: Option<String> = None;
+    let mut positional = Vec::new();
+    while let Some(arg) = args.next() {
+        if arg == "--catalog" {
+            let Some(path) = args.next() else {
+                eprintln!("--catalog requires a path");
+                process::exit(2);
+            };
+            catalog_path = Some(path);
+        } else {
+            positional.push(arg);
+        }
+    }
+    if positional.len() < 4 {
         eprintln!(
-            "Usage: browser-compose <outer-shell.wasm> <aux1.wasm> [<aux2.wasm> ...] <raw-agent.component.wasm> <output.component.wasm>"
+            "Usage: browser-compose [--catalog <catalog.json>] <outer-shell.wasm> <aux1.wasm> [<aux2.wasm> ...] <raw-agent.component.wasm> <output.component.wasm>"
         );
         process::exit(2);
     }
-    let outer = fs::read(&args[1]).unwrap_or_else(|e| panic!("read {}: {e}", args[1]));
-    let guest_path = &args[args.len() - 2];
-    let output_path = &args[args.len() - 1];
-    let aux_owned: Vec<Vec<u8>> = args[2..args.len() - 2]
+    let outer = fs::read(&positional[0]).unwrap_or_else(|e| panic!("read {}: {e}", positional[0]));
+    let guest_path = &positional[positional.len() - 2];
+    let output_path = &positional[positional.len() - 1];
+    let aux_owned: Vec<Vec<u8>> = positional[1..positional.len() - 2]
         .iter()
         .map(|p| fs::read(p).unwrap_or_else(|e| panic!("read {p}: {e}")))
         .collect();
     let aux_refs: Vec<&[u8]> = aux_owned.iter().map(Vec::as_slice).collect();
     let guest = fs::read(guest_path).unwrap_or_else(|e| panic!("read {guest_path}: {e}"));
-    let composed = compose(&outer, &aux_refs, &guest).unwrap_or_else(|e| {
+    let mut composed = compose(&outer, &aux_refs, &guest).unwrap_or_else(|e| {
         eprintln!("compose failed: {e}");
         process::exit(1);
     });
+    if let Some(catalog_path) = catalog_path {
+        let catalog_bytes = fs::read(&catalog_path)
+            .unwrap_or_else(|e| panic!("read catalog {catalog_path}: {e}"));
+        if catalog_bytes.len() > 1024 * 1024 {
+            eprintln!("agent catalog exceeds 1 MiB: {catalog_path}");
+            process::exit(1);
+        }
+        if std::str::from_utf8(&catalog_bytes).is_err() {
+            eprintln!("agent catalog must be valid UTF-8: {catalog_path}");
+            process::exit(1);
+        }
+        CustomSection {
+            name: "microcrab:agent-catalog@1".into(),
+            data: Cow::Borrowed(&catalog_bytes),
+        }
+        .append_to_component(&mut composed);
+    }
     fs::write(output_path, composed).unwrap_or_else(|e| panic!("write {output_path}: {e}"));
 }

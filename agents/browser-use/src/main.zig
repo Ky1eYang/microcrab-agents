@@ -12,13 +12,15 @@ const invocation = agent_abi.invocation;
 const codec = agent_abi.codec;
 const session = agent_abi.session;
 const memory = agent_abi.wasm_abi;
+const projection = agent_abi.projection;
 const Allocator = std.mem.Allocator;
 
 comptime {
     _ = memory.cabi_realloc;
-    @export(entryInit, .{ .name = "[async-lift-stackful]init" });
-    @export(entryDescribe, .{ .name = "describe" });
-    @export(postDescribe, .{ .name = "cabi_post_describe" });
+    @export(entryOnSessionCreated, .{ .name = "[async-lift-stackful]on-session-created" });
+    @export(entryResolve, .{ .name = "[async-lift-stackful]resolve" });
+    @export(entryProjectTools, .{ .name = "project-tools" });
+    @export(postProjectTools, .{ .name = "cabi_post_project-tools" });
     @export(entryInvoke, .{ .name = "[async-lift-stackful]invoke" });
     @export(entryInvokeFramed, .{ .name = invocation.framed_export });
 }
@@ -32,45 +34,84 @@ fn validateUtf8(bytes: []const u8) void {
     if (!std.unicode.utf8ValidateSlice(bytes)) @trap();
 }
 
-fn entryInit() callconv(.C) void {
+fn entryOnSessionCreated(origin: u32) callconv(.C) void {
+    _ = origin;
     var arena = std.heap.ArenaAllocator.init(memory.allocator);
     defer arena.deinit();
     const scratch = arena.allocator();
 
     const ok = compatible(scratch) catch |err| {
-        async_abi.wasm.returnInitFailed("invalid_host_info", @errorName(err));
+        async_abi.wasm.returnOnSessionCreatedFailed("invalid_host_info", @errorName(err));
         return;
     };
     if (!ok) {
-        async_abi.wasm.returnInitFailed(
+        async_abi.wasm.returnOnSessionCreatedFailed(
             "unsupported_host",
             "Browser requires Host net.resolve, net.connect-tcp, net.read, net.write, and net.close-socket capabilities.",
         );
         return;
     }
-    async_abi.wasm.returnInitReady();
+    async_abi.wasm.returnOnSessionCreatedReady();
 }
 
-fn entryDescribe() callconv(.C) u32 {
+fn entryResolve(
+    agent_ptr: u32,
+    agent_len: u32,
+    mode_ptr: u32,
+    mode_len: u32,
+    boot_ptr: u32,
+    boot_len: u32,
+) callconv(.C) void {
+    defer codec.releaseInput(agent_ptr, agent_len);
+    defer codec.releaseInput(mode_ptr, mode_len);
+    defer codec.releaseInput(boot_ptr, boot_len);
+
+    projection.clear();
+
     var arena = std.heap.ArenaAllocator.init(memory.allocator);
     defer arena.deinit();
     const scratch = arena.allocator();
 
-    const ok = compatible(scratch) catch false;
-    const result: types.DescribeResult = if (!ok)
-        .{ .err = "Browser received invalid or inconsistent Host facts." }
-    else if (catalog.describe(scratch)) |json|
-        .{ .ok = json }
-    else |_|
-        .{ .err = "Browser could not encode its tool catalog." };
+    const agent_name = codec.view(agent_ptr, agent_len);
+    const mode_name = codec.view(mode_ptr, mode_len);
+    const bootstrap = codec.view(boot_ptr, boot_len);
+    validateUtf8(agent_name);
+    validateUtf8(mode_name);
+    validateUtf8(bootstrap);
 
-    const bytes = codec.alloc(types.DescribeResult);
-    codec.lower(types.DescribeResult, result, bytes);
-    return codec.pointer(bytes);
+    projection.validateBootstrapObject(scratch, bootstrap) catch {
+        async_abi.wasm.returnResolveErr("Resolve bootstrap must be a JSON object");
+        return;
+    };
+
+    const ok = compatible(scratch) catch {
+        async_abi.wasm.returnResolveErr("Browser received invalid or inconsistent Host facts.");
+        return;
+    };
+    if (!ok) {
+        async_abi.wasm.returnResolveErr(
+            "Browser requires Host net.resolve, net.connect-tcp, net.read, net.write, and net.close-socket capabilities.",
+        );
+        return;
+    }
+
+    const resolved = catalog.resolve(scratch, agent_name, mode_name) catch |err| {
+        async_abi.wasm.returnResolveErr(@errorName(err));
+        return;
+    };
+    projection.store(resolved.projection_json) catch |err| {
+        async_abi.wasm.returnResolveErr(@errorName(err));
+        return;
+    };
+    async_abi.wasm.returnResolveOk(resolved.resolved_json);
 }
 
-fn postDescribe(address: u32) callconv(.C) void {
-    codec.release(types.DescribeResult, address);
+fn entryProjectTools() callconv(.C) u32 {
+    return projection.entryProjectTools();
+}
+
+fn postProjectTools(address: u32) callconv(.C) void {
+    projection.postProjectTools(address);
 }
 
 fn entryInvoke(name_ptr: u32, name_len: u32, args_ptr: u32, args_len: u32) callconv(.C) void {

@@ -108,19 +108,21 @@ pub fn build(b: *std.Build) void {
         probe_wasm.root_module.addImport("agent_abi", agent_abi_probe);
         probe_wasm.root_module.export_symbol_names = &.{
             "cabi_realloc",
-            "[async-lift]init",
-            "[callback][async-lift]init",
-            "describe",
-            "cabi_post_describe",
+            "[async-lift]on-session-created",
+            "[callback][async-lift]on-session-created",
+            "[async-lift]resolve",
+            "[callback][async-lift]resolve",
+            "project-tools",
+            "cabi_post_project-tools",
             "[async-lift]invoke",
             "[callback][async-lift]invoke",
         };
 
         const wit = b.addWriteFiles();
         _ = wit.addCopyFile(b.path("probes/async-probe/wit/world.wit"), "world.wit");
-        _ = wit.addCopyFile(.{ .cwd_relative = b.pathJoin(&.{ core_path, "crates/host/wit/host.wit" }) }, "deps/host/host.wit");
-        _ = wit.addCopyFile(.{ .cwd_relative = b.pathJoin(&.{ core_path, "crates/session/wit/session.wit" }) }, "deps/session/session.wit");
-        _ = wit.addCopyFile(.{ .cwd_relative = b.pathJoin(&.{ core_path, "crates/agent/wit/wit/agent.wit" }) }, "deps/agent/agent.wit");
+        _ = wit.addCopyFile(.{ .cwd_relative = b.pathJoin(&.{ core_path, "crates/agent/wit/host/host.wit" }) }, "deps/host/host.wit");
+        _ = wit.addCopyFile(.{ .cwd_relative = b.pathJoin(&.{ core_path, "crates/agent/wit/session/session.wit" }) }, "deps/session/session.wit");
+        _ = wit.addCopyFile(.{ .cwd_relative = b.pathJoin(&.{ core_path, "crates/agent/wit/agent/essential.wit" }) }, "deps/agent/essential.wit");
 
         const embed = b.addSystemCommand(&.{
             "wasm-tools", "component", "embed", "--world", "async-probe", "--encoding", "utf8",
@@ -133,7 +135,12 @@ pub fn build(b: *std.Build) void {
         const compose = b.addSystemCommand(&.{ "wasm-tools", "component", "new" });
         compose.addFileArg(embedded);
         compose.addArg("-o");
-        const artifact = compose.addOutputFileArg("async-probe.component.wasm");
+        const raw_probe = compose.addOutputFileArg("async-probe.raw.wasm");
+        const catalog = b.addSystemCommand(&.{"node"});
+        catalog.addFileArg(b.path("probes/async-probe/catalog.mjs"));
+        catalog.addFileArg(b.path("probes/async-probe/src/identity.json"));
+        catalog.addFileArg(raw_probe);
+        const artifact = catalog.addOutputFileArg("async-probe.component.wasm");
 
         const validate = b.addSystemCommand(&.{ "wasm-tools", "validate", "--features", "all" });
         validate.addFileArg(artifact);

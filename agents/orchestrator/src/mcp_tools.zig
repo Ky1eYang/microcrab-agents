@@ -209,7 +209,7 @@ pub fn handleConnect(output: invocation.Invocation, scratch: Allocator, raw_args
         .transport = transport,
         .auth = auth,
         .client_name = "microcrab-orchestrator",
-        .client_version = "0.5.7",
+        .client_version = "0.6.19",
     })) {
         .ok => |i| i,
         .err => |e| return output.returnFailure(mapMcpError(scratch, e)),

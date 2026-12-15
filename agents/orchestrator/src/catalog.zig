@@ -346,7 +346,32 @@ const orchestrate_prompt =
     "2. **MCP Grounding:** When external specs, issue trackers, architecture docs, or search indices inform decisions, connect with mcp_connect (using {{secret:KEY}} placeholders where needed) and query via mcp_list / mcp_call. Pass mount_as_reference_title on large payloads so workers receive the mounted ref_id cleanly.\n" ++
     "3. **User & External Dialogue Discipline:** Serve as the Project's concise primary spokesperson to the user. When replying to external or Teamwork requests via reply_external_dialogue, report only substantive milestones, blockers, or final deliverables; avoid redundant cross-turn replies when nothing material changed; pass is_final: true once an agenda is resolved; and stop cleanly if dialogue_stale indicates the peer closed the dialogue.";
 
-pub fn describe(scratch: Allocator, host: HostInfo) ![]const u8 {
+const ModeIdentity = struct {
+    name: []const u8,
+    description: []const u8,
+    prompt: []const u8,
+    role: Role,
+};
+const AgentIdentity = struct {
+    name: []const u8,
+    modes: []const ModeIdentity,
+};
+const ModePermissions = struct {
+    mode: []const u8,
+    permissions: []const Permission,
+};
+pub const ResolvedCatalog = struct {
+    resolved_json: []const u8,
+    projection_json: []const u8,
+};
+
+const BuiltCatalog = struct {
+    tools: []const Tool,
+    permissions: []const Permission,
+    variables: Variables,
+};
+
+fn buildCatalog(scratch: Allocator, host: HostInfo) !BuiltCatalog {
     var tools = std.ArrayList(Tool).init(scratch);
     var permissions = std.ArrayList(Permission).init(scratch);
 
@@ -372,7 +397,7 @@ pub fn describe(scratch: Allocator, host: HostInfo) ![]const u8 {
         },
         .{
             .name = "subagent_dispatch",
-            .description = "Send a follow_up turn or inter-agent message (with optional references) to a deployed Depth-1 subagent role or agent_id.",
+            .description = "Send a follow_up turn (appending a new User message on the child's existing history, mode, model, and context without inheriting parent context) or inter-agent message (with optional references) to a deployed Depth-1 subagent role or agent_id.",
             .parameters = try std.json.parseFromSliceLeaky(Value, scratch, team_dispatch_schema, .{}),
         },
         .{
@@ -455,24 +480,72 @@ pub fn describe(scratch: Allocator, host: HostInfo) ![]const u8 {
         try hints.append(.{ .name = "host_environment", .description = description });
     }
 
-    const mode = Mode{
-        .name = "orchestrate",
-        .description = "Top-level multi-agent topology orchestration and MCP decision support.",
-        .prompt = orchestrate_prompt,
-        .role = .main_agent,
-        .permissions = permissions.items,
-    };
-
-    const agent = Agent{
-        .name = "orchestrator",
-        .modes = &.{mode},
+    return .{
         .tools = tools.items,
+        .permissions = permissions.items,
         .variables = .{
             .description = "Orchestrator coordination and external MCP decision-support agent.",
             .rules = &rules,
             .hints = hints.items,
         },
     };
+}
+
+pub fn describe(scratch: Allocator, host: HostInfo) ![]const u8 {
+    const built = try buildCatalog(scratch, host);
+    const mode = Mode{
+        .name = "orchestrate",
+        .description = "Top-level multi-agent topology orchestration and MCP decision support.",
+        .prompt = orchestrate_prompt,
+        .role = .main_agent,
+        .permissions = built.permissions,
+    };
+
+    const agent = Agent{
+        .name = "orchestrator",
+        .modes = &.{mode},
+        .tools = built.tools,
+        .variables = built.variables,
+    };
 
     return std.json.stringifyAlloc(scratch, &[_]Agent{agent}, .{ .emit_null_optional_fields = false });
+}
+
+pub fn resolve(scratch: Allocator, host: HostInfo, agent_name: []const u8, mode_name: []const u8) !ResolvedCatalog {
+    const identities = try std.json.parseFromSliceLeaky([]const AgentIdentity, scratch, @embedFile("catalog.json"), .{ .max_value_len = 8192 });
+    if (identities.len != 1 or !std.mem.eql(u8, agent_name, identities[0].name)) {
+        return error.UnknownAgent;
+    }
+    const identity = identities[0];
+    var found_mode = false;
+    for (identity.modes) |mode| {
+        if (std.mem.eql(u8, mode_name, mode.name)) {
+            found_mode = true;
+            break;
+        }
+    }
+    if (!found_mode) return error.UnknownMode;
+
+    const built = try buildCatalog(scratch, host);
+    const mode_permissions = if (built.permissions.len > 0)
+        &[_]ModePermissions{.{ .mode = "orchestrate", .permissions = built.permissions }}
+    else
+        &[_]ModePermissions{};
+
+    const resolved_json = try std.json.stringifyAlloc(scratch, .{
+        .identity = identity,
+        .mode = mode_name,
+        .availability = "ready",
+        .variables = built.variables,
+    }, .{ .emit_null_optional_fields = false });
+    const projection_json = try std.json.stringifyAlloc(scratch, .{
+        .agent = identity.name,
+        .mode = mode_name,
+        .tools = built.tools,
+        .permissions = mode_permissions,
+    }, .{ .emit_null_optional_fields = false });
+    return .{
+        .resolved_json = resolved_json,
+        .projection_json = projection_json,
+    };
 }

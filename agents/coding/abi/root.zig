@@ -10,3 +10,4 @@ pub const invocation = agent_abi.invocation;
 pub const codec = agent_abi.codec;
 pub const layout = agent_abi.layout;
 pub const wasm_abi = agent_abi.wasm_abi;
+pub const projection = agent_abi.projection;

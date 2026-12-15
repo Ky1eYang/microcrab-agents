@@ -63,4 +63,27 @@ test "CoMux catalog declares flat mux tools, degraded shells, read-allow, and se
     try std.testing.expectEqualStrings("pwsh", win_tools[8]);
     try std.testing.expectEqualStrings("powershell", win_tools[9]);
     try std.testing.expectEqualStrings("cmd", win_tools[10]);
+
+    const resolved = try catalog.resolve(alloc, unix_host, "comux", "collab");
+    const resolved_obj = (try std.json.parseFromSliceLeaky(Value, alloc, resolved.resolved_json, .{ .max_value_len = 8192 })).object;
+    try std.testing.expectEqualStrings("comux", resolved_obj.get("identity").?.object.get("name").?.string);
+    try std.testing.expectEqualStrings("collab", resolved_obj.get("mode").?.string);
+    const proj_obj = (try std.json.parseFromSliceLeaky(Value, alloc, resolved.projection_json, .{ .max_value_len = 8192 })).object;
+    try std.testing.expectEqual(@as(usize, 10), proj_obj.get("tools").?.array.items.len);
+    try std.testing.expectError(error.UnknownAgent, catalog.resolve(alloc, unix_host, "other", "collab"));
+    try std.testing.expectError(error.UnknownMode, catalog.resolve(alloc, unix_host, "comux", "missing"));
+
+    const mux_resolved = try catalog.resolveWithFilter(alloc, unix_host, "comux", "collab", .mux_only);
+    const mux_proj = (try std.json.parseFromSliceLeaky(Value, alloc, mux_resolved.projection_json, .{ .max_value_len = 8192 })).object;
+    const mux_tools = mux_proj.get("tools").?.array.items;
+    try std.testing.expectEqual(@as(usize, 8), mux_tools.len);
+    for (mux_tools) |t| {
+        try std.testing.expect(catalog.isMuxTool(t.object.get("name").?.string));
+    }
+
+    const shell_resolved = try catalog.resolveWithFilter(alloc, win_host, "comux", "collab", .{ .shell_only = "pwsh" });
+    const shell_proj = (try std.json.parseFromSliceLeaky(Value, alloc, shell_resolved.projection_json, .{ .max_value_len = 8192 })).object;
+    const shell_tools = shell_proj.get("tools").?.array.items;
+    try std.testing.expectEqual(@as(usize, 1), shell_tools.len);
+    try std.testing.expectEqualStrings("pwsh", shell_tools[0].object.get("name").?.string);
 }

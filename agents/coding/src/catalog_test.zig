@@ -352,4 +352,77 @@ test "coding build mode defaults workspace writes and patches to allow while kee
         }
     }
     try std.testing.expectEqual(@as(usize, 7), build_git_rules);
+
+    const resolved = try catalog.resolve(a, host, "coding", "build");
+    const resolved_obj = (try std.json.parseFromSliceLeaky(Value, a, resolved.resolved_json, .{ .max_value_len = 4096 })).object;
+    try std.testing.expectEqualStrings("coding", resolved_obj.get("identity").?.object.get("name").?.string);
+    try std.testing.expectEqualStrings("build", resolved_obj.get("mode").?.string);
+    const proj_obj = (try std.json.parseFromSliceLeaky(Value, a, resolved.projection_json, .{ .max_value_len = 4096 })).object;
+    try std.testing.expectEqualStrings("coding", proj_obj.get("agent").?.string);
+    try std.testing.expectEqualStrings("build", proj_obj.get("mode").?.string);
+    try std.testing.expectEqual(@as(usize, 2), proj_obj.get("permissions").?.array.items.len);
+    try std.testing.expectError(error.UnknownAgent, catalog.resolve(a, host, "other", "build"));
+    try std.testing.expectError(error.UnknownMode, catalog.resolve(a, host, "coding", "missing"));
+}
+
+fn collectProjectedNames(alloc: std.mem.Allocator, resolved: catalog.ResolvedCatalog) !struct {
+    tools: std.StringHashMap(void),
+    perm_tools: std.StringHashMap(void),
+} {
+    const parsed = try std.json.parseFromSliceLeaky(Value, alloc, resolved.projection_json, .{ .max_value_len = 4096 });
+    var tools = std.StringHashMap(void).init(alloc);
+    for (parsed.object.get("tools").?.array.items) |tool| {
+        try tools.put(tool.object.get("name").?.string, {});
+    }
+    var perm_tools = std.StringHashMap(void).init(alloc);
+    for (parsed.object.get("permissions").?.array.items) |mode_entry| {
+        for (mode_entry.object.get("permissions").?.array.items) |rule| {
+            try perm_tools.put(rule.object.get("tool").?.object.get("value").?.string, {});
+        }
+    }
+    return .{ .tools = tools, .perm_tools = perm_tools };
+}
+
+test "coding resolveWithProbe filters git, rg, and grep consistently across tools and permissions" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const host = catalog.HostInfo{
+        .os_family = .unix,
+        .os = "linux",
+        .arch = "x86",
+        .shell = "bash",
+        .path_separator = "/",
+        .newline = "\n",
+        .capabilities = &.{
+            "process",
+            "filesystem.list",
+            "filesystem.stat",
+            "filesystem.open",
+            "filesystem.read",
+            "filesystem.close",
+            "filesystem.atomic-write",
+        },
+    };
+
+    const with_tools = try collectProjectedNames(a, try catalog.resolveWithProbe(a, host, "coding", "plan", .{ .git = true, .rg = true }));
+    try std.testing.expect(with_tools.tools.contains("git"));
+    try std.testing.expect(with_tools.tools.contains("rg"));
+    try std.testing.expect(!with_tools.tools.contains("grep"));
+    try std.testing.expect(with_tools.perm_tools.contains("git"));
+    try std.testing.expect(with_tools.perm_tools.contains("rg"));
+    try std.testing.expect(!with_tools.perm_tools.contains("grep"));
+
+    const fallback = try collectProjectedNames(a, try catalog.resolveWithProbe(a, host, "coding", "plan", .{ .git = false, .rg = false }));
+    try std.testing.expect(!fallback.tools.contains("git"));
+    try std.testing.expect(!fallback.tools.contains("rg"));
+    try std.testing.expect(fallback.tools.contains("grep"));
+    try std.testing.expect(!fallback.perm_tools.contains("git"));
+    try std.testing.expect(!fallback.perm_tools.contains("rg"));
+    try std.testing.expect(fallback.perm_tools.contains("grep"));
+
+    const unadmitted = try collectProjectedNames(a, try catalog.resolveWithProbe(a, host, "coding", "plan", .{}));
+    try std.testing.expect(unadmitted.tools.contains("git"));
+    try std.testing.expect(unadmitted.tools.contains("rg"));
+    try std.testing.expect(unadmitted.tools.contains("grep"));
 }

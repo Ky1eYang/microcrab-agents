@@ -72,4 +72,13 @@ test "Orchestrator catalog declares 10 flat subagent/mcp tools, MainAgent role, 
     try std.testing.expect(found_self_deny);
     try std.testing.expectEqual(@as(usize, 4), allow_count);
     try std.testing.expectEqual(@as(usize, 6), ask_count);
+
+    const resolved = try catalog.resolve(alloc, host, "orchestrator", "orchestrate");
+    const resolved_obj = (try std.json.parseFromSliceLeaky(Value, alloc, resolved.resolved_json, .{ .max_value_len = 8192 })).object;
+    try std.testing.expectEqualStrings("orchestrator", resolved_obj.get("identity").?.object.get("name").?.string);
+    try std.testing.expectEqualStrings("orchestrate", resolved_obj.get("mode").?.string);
+    const proj_obj = (try std.json.parseFromSliceLeaky(Value, alloc, resolved.projection_json, .{ .max_value_len = 8192 })).object;
+    try std.testing.expectEqual(@as(usize, 10), proj_obj.get("tools").?.array.items.len);
+    try std.testing.expectError(error.UnknownAgent, catalog.resolve(alloc, host, "other", "orchestrate"));
+    try std.testing.expectError(error.UnknownMode, catalog.resolve(alloc, host, "orchestrator", "missing"));
 }

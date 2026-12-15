@@ -1,6 +1,8 @@
 package microcrab:async-probe@0.1.0;
 
 world async-probe {
-  include microcrab:agent/agent@0.11.0;
+  include microcrab:agent/essential@0.13.2;
+  include microcrab:agent/creation@0.13.2;
+  include microcrab:agent/tools@0.13.2;
   import microcrab:host/net@0.2.0;
 }

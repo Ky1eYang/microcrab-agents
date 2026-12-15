@@ -105,7 +105,18 @@ pub const GlobRequest = struct {
     max_results: u64,
 };
 pub const GlobEntry = struct { path: []const u8, kind: enum { file, directory, symlink } };
-pub const GlobOutput = struct { entries: []const GlobEntry, truncated: bool };
+pub const GlobScanIncomplete = struct {
+    reason: enum { entries, bytes },
+    limit: usize,
+    /// Lower bound, including the first omitted entry or byte.
+    observed: usize,
+    guidance: []const u8 = "Narrow root or use a literal directory prefix. Unexamined paths may still match.",
+};
+pub const GlobOutput = struct {
+    entries: []const GlobEntry,
+    truncated: bool,
+    scan_incomplete: ?GlobScanIncomplete = null,
+};
 pub const GrepRequest = struct {
     root: []const u8,
     pattern: []const u8,

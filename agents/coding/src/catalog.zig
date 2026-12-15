@@ -28,7 +28,7 @@ pub const HostInfo = struct {
     } = null,
     description: ?[]const u8 = null,
 
-    fn linked(self: HostInfo, required: []const u8) bool {
+    pub fn linked(self: HostInfo, required: []const u8) bool {
         for (self.capabilities) |capability| if (eq(capability, required)) return true;
         return false;
     }
@@ -136,10 +136,46 @@ const Agent = struct {
     variables: Variables,
 };
 
-pub fn describe(scratch: Allocator, host: HostInfo) ![]const u8 {
+const ModeIdentity = struct {
+    name: []const u8,
+    description: []const u8,
+    prompt: []const u8,
+    role: Role,
+};
+const AgentIdentity = struct {
+    name: []const u8,
+    modes: []const ModeIdentity,
+};
+const ModePermissions = struct {
+    mode: []const u8,
+    permissions: []const Permission,
+};
+pub const ResolvedCatalog = struct {
+    resolved_json: []const u8,
+    projection_json: []const u8,
+};
+
+pub const ProbeAvailability = struct {
+    git: ?bool = null,
+    rg: ?bool = null,
+};
+
+const BuiltCatalog = struct {
+    modes: []const Mode,
+    tools: []const Tool,
+    variables: Variables,
+};
+
+fn buildCatalog(scratch: Allocator, host: HostInfo, agent_name: []const u8, probe: ProbeAvailability) !BuiltCatalog {
     const base = try std.json.parseFromSliceLeaky(Baseline, scratch, @embedFile("catalog-baseline.json"), .{ .max_value_len = 4096 });
     var tools = std.ArrayList(Tool).init(scratch);
-    for (base.tools) |tool| if (host.offers(tool.name)) try tools.append(tool);
+    for (base.tools) |tool| {
+        if (!host.offers(tool.name)) continue;
+        if (eq(tool.name, "git") and probe.git == false) continue;
+        if (eq(tool.name, "rg") and probe.rg == false) continue;
+        if (eq(tool.name, "grep") and probe.rg == true) continue;
+        try tools.append(tool);
+    }
     const shell = host.shellName();
     if (shell) |name| {
         try tools.append(.{
@@ -160,7 +196,7 @@ pub fn describe(scratch: Allocator, host: HostInfo) ![]const u8 {
             const plan_mode = eq(mode.name, "plan");
             if (eq(name, "git")) {
                 var base_rule: Permission = .{
-                    .agent = base.name,
+                    .agent = agent_name,
                     .mode = mode.name,
                     .tool = .{ .kind = .exact, .value = "git" },
                     .action = if (plan_mode) .deny else .ask,
@@ -194,7 +230,7 @@ pub fn describe(scratch: Allocator, host: HostInfo) ![]const u8 {
             const workspace_write = eq(name, "write") or eq(name, "edit") or eq(name, "patch") or eq(name, "apply_patch");
             const actual_shell = if (shell) |actual| eq(name, actual) else false;
             var rule: Permission = .{
-                .agent = base.name,
+                .agent = agent_name,
                 .mode = mode.name,
                 .tool = .{ .kind = .exact, .value = name },
                 .action = if (read_only or (!plan_mode and workspace_write)) .allow else if (actual_shell or !plan_mode or eq(name, "patch")) .ask else .deny,
@@ -216,11 +252,73 @@ pub fn describe(scratch: Allocator, host: HostInfo) ![]const u8 {
         hints[variables.hints.len] = .{ .name = "host_environment", .description = description };
         variables.hints = hints;
     }
-    const agent = Agent{
-        .name = base.name,
+    return .{
         .modes = modes,
         .tools = tools.items,
         .variables = variables,
     };
+}
+
+pub fn describe(scratch: Allocator, host: HostInfo) ![]const u8 {
+    const built = try buildCatalog(scratch, host, "coding", .{});
+    const agent = Agent{
+        .name = "coding",
+        .modes = built.modes,
+        .tools = built.tools,
+        .variables = built.variables,
+    };
     return std.json.stringifyAlloc(scratch, &[_]Agent{agent}, .{ .emit_null_optional_fields = false });
+}
+
+pub fn resolve(scratch: Allocator, host: HostInfo, agent_name: []const u8, mode_name: []const u8) !ResolvedCatalog {
+    return resolveWithProbe(scratch, host, agent_name, mode_name, .{});
+}
+
+pub fn resolveWithProbe(
+    scratch: Allocator,
+    host: HostInfo,
+    agent_name: []const u8,
+    mode_name: []const u8,
+    probe: ProbeAvailability,
+) !ResolvedCatalog {
+    const identities = try std.json.parseFromSliceLeaky([]const AgentIdentity, scratch, @embedFile("catalog.json"), .{ .max_value_len = 4096 });
+    if (identities.len != 1 or !eq(agent_name, identities[0].name)) {
+        return error.UnknownAgent;
+    }
+    const identity = identities[0];
+    var found_mode = false;
+    for (identity.modes) |mode| {
+        if (eq(mode_name, mode.name)) {
+            found_mode = true;
+            break;
+        }
+    }
+    if (!found_mode) return error.UnknownMode;
+
+    const built = try buildCatalog(scratch, host, identity.name, probe);
+    var mode_permissions = std.ArrayList(ModePermissions).init(scratch);
+    for (built.modes) |mode| {
+        if (mode.permissions.len > 0) {
+            try mode_permissions.append(.{
+                .mode = mode.name,
+                .permissions = mode.permissions,
+            });
+        }
+    }
+    const resolved_json = try std.json.stringifyAlloc(scratch, .{
+        .identity = identity,
+        .mode = mode_name,
+        .availability = "ready",
+        .variables = built.variables,
+    }, .{ .emit_null_optional_fields = false });
+    const projection_json = try std.json.stringifyAlloc(scratch, .{
+        .agent = identity.name,
+        .mode = mode_name,
+        .tools = built.tools,
+        .permissions = mode_permissions.items,
+    }, .{ .emit_null_optional_fields = false });
+    return .{
+        .resolved_json = resolved_json,
+        .projection_json = projection_json,
+    };
 }

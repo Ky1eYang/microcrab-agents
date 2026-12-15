@@ -11,7 +11,7 @@ settings/detail, `webmcp_invoke`, and `execute_js` in the main world default to
 Ask; isolated `execute_js` defaults to Allow. Configured tool
 policy can override these defaults. Even an explicit Allow cannot bypass the guest's check for the
 Runtime's typed, invocation-bound `interaction` admission. Missing mode facts
-fail closed. The guest reads Session facts through `session@0.5.0` and uses
+fail closed. The guest reads Session facts through `session@0.6.0` and uses
 `host/net@0.2.0` for transport.
 
 ## Build and verify

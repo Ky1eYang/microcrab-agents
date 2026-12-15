@@ -774,7 +774,10 @@ pub fn runGlob(
     try frontier.append(".");
 
     var matched = std.ArrayList(types.GlobEntry).init(scratch);
-    var truncated_by_budget = false;
+    const entry_limit = 16_384;
+    const wave_bytes = 4 * 1024 * 1024;
+    var remaining: usize = entry_limit;
+    var incomplete: ?types.GlobScanIncomplete = null;
     var wave_depth: usize = 0;
 
     while (frontier.items.len > 0) : (wave_depth += 1) {
@@ -788,16 +791,23 @@ pub fn runGlob(
             fs,
             query_roots,
             request.include_hidden,
-            32_768,
-            4 * 1024 * 1024,
+            // One lookahead distinguishes an exact fit from unexamined entries,
+            // even if a previous wave exhausted the shared traversal budget.
+            @intCast(remaining + 1),
+            wave_bytes,
         )) {
             .ok => |v| v,
             .err => |err| return .{ .err = err },
         };
-        if (wave.truncated) truncated_by_budget = true;
+        if (wave.items.len > remaining) {
+            incomplete = .{ .reason = .entries, .limit = entry_limit, .observed = entry_limit + 1 };
+        } else if (wave.truncated) {
+            // A short batch can also reach the independent listing byte cap.
+            incomplete = .{ .reason = .bytes, .limit = wave_bytes, .observed = wave_bytes + 1 };
+        }
 
         var next_frontier = std.ArrayList([]const u8).init(scratch);
-        for (wave.items) |entry| {
+        for (wave.items[0..@min(remaining, wave.items.len)]) |entry| {
             const rel_dir = frontier.items[entry.root_index];
             const rel = try joinRootRel(scratch, rel_dir, entry.name);
             const ws_path = try joinRootRel(scratch, root_norm, rel);
@@ -831,6 +841,8 @@ pub fn runGlob(
                 .kind = out_kind,
             });
         }
+        if (incomplete != null) break;
+        remaining -= wave.items.len;
         frontier = next_frontier;
     }
 
@@ -841,9 +853,11 @@ pub fn runGlob(
     }.less);
 
     const limit: usize = @intCast(request.max_results);
-    const truncated = truncated_by_budget or matched.items.len > limit;
-    const final_entries = if (matched.items.len > limit) matched.items[0..limit] else matched.items;
-    return .{ .ok = .{ .entries = final_entries, .truncated = truncated } };
+    return .{ .ok = .{
+        .entries = matched.items[0..@min(matched.items.len, limit)],
+        .truncated = matched.items.len > limit,
+        .scan_incomplete = incomplete,
+    } };
 }
 
 pub fn matchGlobPattern(scratch: Allocator, pattern: []const u8, path: []const u8) Allocator.Error!bool {

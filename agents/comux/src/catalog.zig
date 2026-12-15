@@ -347,7 +347,38 @@ const collab_prompt =
     "(4) Human-in-the-Loop: The human may type, edit, or take control of any pane at any time. Name new panes/tabs clearly via mux_manage_layout and pause to confirm whenever unexpected human input or prompts appear. " ++
     "(5) Delegation Boundary: CoMux as MainAgent never delegates to another comux SubAgent.";
 
-pub fn describe(scratch: Allocator, host: HostInfo) ![]const u8 {
+const ModeIdentity = struct {
+    name: []const u8,
+    description: []const u8,
+    prompt: []const u8,
+    role: Role,
+};
+const AgentIdentity = struct {
+    name: []const u8,
+    modes: []const ModeIdentity,
+};
+const ModePermissions = struct {
+    mode: []const u8,
+    permissions: []const Permission,
+};
+pub const ResolvedCatalog = struct {
+    resolved_json: []const u8,
+    projection_json: []const u8,
+};
+
+pub const ToolFilter = union(enum) {
+    all,
+    mux_only,
+    shell_only: []const u8,
+};
+
+const BuiltCatalog = struct {
+    tools: []const Tool,
+    permissions: []const Permission,
+    variables: Variables,
+};
+
+fn buildCatalog(scratch: Allocator, host: HostInfo, filter: ToolFilter) !BuiltCatalog {
     var tools = std.ArrayList(Tool).init(scratch);
     var permissions = std.ArrayList(Permission).init(scratch);
 
@@ -361,93 +392,99 @@ pub fn describe(scratch: Allocator, host: HostInfo) ![]const u8 {
     });
 
     if (host.linked("process")) {
-        const create_params = try std.json.parseFromSliceLeaky(Value, scratch, mux_create_session_schema, .{});
-        const session_ref_params = try std.json.parseFromSliceLeaky(Value, scratch, mux_session_ref_schema, .{});
-        const snapshot_params = try std.json.parseFromSliceLeaky(Value, scratch, mux_snapshot_schema, .{});
-        const run_cmd_params = try std.json.parseFromSliceLeaky(Value, scratch, mux_run_command_schema, .{});
-        const send_input_params = try std.json.parseFromSliceLeaky(Value, scratch, mux_send_input_schema, .{});
-        const wait_for_params = try std.json.parseFromSliceLeaky(Value, scratch, mux_wait_for_schema, .{});
-        const layout_params = try std.json.parseFromSliceLeaky(Value, scratch, mux_manage_layout_schema, .{});
-        const shell_params = try std.json.parseFromSliceLeaky(Value, scratch, degraded_shell_schema_json, .{});
+        const include_mux = filter == .all or filter == .mux_only;
+        if (include_mux) {
+            const create_params = try std.json.parseFromSliceLeaky(Value, scratch, mux_create_session_schema, .{});
+            const session_ref_params = try std.json.parseFromSliceLeaky(Value, scratch, mux_session_ref_schema, .{});
+            const snapshot_params = try std.json.parseFromSliceLeaky(Value, scratch, mux_snapshot_schema, .{});
+            const run_cmd_params = try std.json.parseFromSliceLeaky(Value, scratch, mux_run_command_schema, .{});
+            const send_input_params = try std.json.parseFromSliceLeaky(Value, scratch, mux_send_input_schema, .{});
+            const wait_for_params = try std.json.parseFromSliceLeaky(Value, scratch, mux_wait_for_schema, .{});
+            const layout_params = try std.json.parseFromSliceLeaky(Value, scratch, mux_manage_layout_schema, .{});
 
-        try tools.appendSlice(&.{
-            .{
-                .name = "mux_create_session",
-                .description = "Create the single bound shared-screen terminal multiplexer session (zellij/rmux/tmux) and return session_id, initial tab_id/pane_id, and human attach_command.",
-                .parameters = create_params,
-            },
-            .{
-                .name = "mux_close_session",
-                .description = "Terminate and unbind the active CoMux terminal multiplexer session.",
-                .parameters = session_ref_params,
-            },
-            .{
-                .name = "mux_list_panes",
-                .description = "Read-only normalized topology of all tabs and terminal panes (tab_id, tab_name, pane_id, title, command, is_focused, exited) in the bound session.",
-                .parameters = session_ref_params,
-            },
-            .{
-                .name = "mux_snapshot",
-                .description = "Read-only capture of a target pane's visible screen or scrollback text without stealing human focus.",
-                .parameters = snapshot_params,
-            },
-            .{
-                .name = "mux_run_command",
-                .description = "Run a shell command visibly in a target pane (appends Enter), wait using the configured strategy (default: idle), optionally capture exit_code, and return the updated pane snapshot.",
-                .parameters = run_cmd_params,
-            },
-            .{
-                .name = "mux_send_input",
-                .description = "Send raw UTF-8 text and/or named control/navigation keys (e.g. Ctrl+c, Enter, Up, Tab) to a target pane without implicit newline, then wait and return the updated pane snapshot.",
-                .parameters = send_input_params,
-            },
-            .{
-                .name = "mux_wait_for",
-                .description = "Passively wait on a target pane without sending input until screen refreshes (change), stabilizes (idle), matches a regex/substring (match), or reaches fixed_ms/timeout_ms, returning the latest snapshot.",
-                .parameters = wait_for_params,
-            },
-            .{
-                .name = "mux_manage_layout",
-                .description = "Manage tabs and panes in the bound session (new_tab, close_tab, new_pane, close_pane, rename_pane, rename_tab, focus_pane, resize_pane).",
-                .parameters = layout_params,
-            },
-        });
-
-        for ([_][]const u8{ "mux_list_panes", "mux_snapshot", "mux_wait_for" }) |ro| {
-            try permissions.append(.{
-                .agent = "comux",
-                .mode = "collab",
-                .tool = .{ .kind = .exact, .value = ro },
-                .action = .allow,
+            try tools.appendSlice(&.{
+                .{
+                    .name = "mux_create_session",
+                    .description = "Create the single bound shared-screen terminal multiplexer session (zellij/rmux/tmux) and return session_id, initial tab_id/pane_id, and human attach_command.",
+                    .parameters = create_params,
+                },
+                .{
+                    .name = "mux_close_session",
+                    .description = "Terminate and unbind the active CoMux terminal multiplexer session.",
+                    .parameters = session_ref_params,
+                },
+                .{
+                    .name = "mux_list_panes",
+                    .description = "Read-only normalized topology of all tabs and terminal panes (tab_id, tab_name, pane_id, title, command, is_focused, exited) in the bound session.",
+                    .parameters = session_ref_params,
+                },
+                .{
+                    .name = "mux_snapshot",
+                    .description = "Read-only capture of a target pane's visible screen or scrollback text without stealing human focus.",
+                    .parameters = snapshot_params,
+                },
+                .{
+                    .name = "mux_run_command",
+                    .description = "Run a shell command visibly in a target pane (appends Enter), wait using the configured strategy (default: idle), optionally capture exit_code, and return the updated pane snapshot.",
+                    .parameters = run_cmd_params,
+                },
+                .{
+                    .name = "mux_send_input",
+                    .description = "Send raw UTF-8 text and/or named control/navigation keys (e.g. Ctrl+c, Enter, Up, Tab) to a target pane without implicit newline, then wait and return the updated pane snapshot.",
+                    .parameters = send_input_params,
+                },
+                .{
+                    .name = "mux_wait_for",
+                    .description = "Passively wait on a target pane without sending input until screen refreshes (change), stabilizes (idle), matches a regex/substring (match), or reaches fixed_ms/timeout_ms, returning the latest snapshot.",
+                    .parameters = wait_for_params,
+                },
+                .{
+                    .name = "mux_manage_layout",
+                    .description = "Manage tabs and panes in the bound session (new_tab, close_tab, new_pane, close_pane, rename_pane, rename_tab, focus_pane, resize_pane).",
+                    .parameters = layout_params,
+                },
             });
+
+            for ([_][]const u8{ "mux_list_panes", "mux_snapshot", "mux_wait_for" }) |ro| {
+                try permissions.append(.{
+                    .agent = "comux",
+                    .mode = "collab",
+                    .tool = .{ .kind = .exact, .value = ro },
+                    .action = .allow,
+                });
+            }
+            for ([_][]const u8{ "mux_create_session", "mux_close_session", "mux_run_command", "mux_send_input", "mux_manage_layout" }) |rw| {
+                try permissions.append(.{
+                    .agent = "comux",
+                    .mode = "collab",
+                    .tool = .{ .kind = .exact, .value = rw },
+                    .action = .ask,
+                });
+            }
         }
-        for ([_][]const u8{ "mux_create_session", "mux_close_session", "mux_run_command", "mux_send_input", "mux_manage_layout" }) |rw| {
-            try permissions.append(.{
-                .agent = "comux",
-                .mode = "collab",
-                .tool = .{ .kind = .exact, .value = rw },
-                .action = .ask,
-            });
-        }
 
-        const shells = try candidateShells(scratch, host);
-        for (shells) |sh| {
-            const desc = try std.fmt.allocPrint(
-                scratch,
-                "DEGRADED FALLBACK SHELL ({s}): Non-compliant CoMux environment (no zellij/rmux/tmux found). Runs isolated commands without shared-screen collaboration.",
-                .{sh},
-            );
-            try tools.append(.{
-                .name = sh,
-                .description = desc,
-                .parameters = shell_params,
-            });
-            try permissions.append(.{
-                .agent = "comux",
-                .mode = "collab",
-                .tool = .{ .kind = .exact, .value = sh },
-                .action = .ask,
-            });
+        if (filter == .all or filter == .shell_only) {
+            const shell_params = try std.json.parseFromSliceLeaky(Value, scratch, degraded_shell_schema_json, .{});
+            const shells = try candidateShells(scratch, host);
+            for (shells) |sh| {
+                if (filter == .shell_only and !eq(sh, filter.shell_only)) continue;
+                const desc = try std.fmt.allocPrint(
+                    scratch,
+                    "DEGRADED FALLBACK SHELL ({s}): Non-compliant CoMux environment (no zellij/rmux/tmux found). Runs isolated commands without shared-screen collaboration.",
+                    .{sh},
+                );
+                try tools.append(.{
+                    .name = sh,
+                    .description = desc,
+                    .parameters = shell_params,
+                });
+                try permissions.append(.{
+                    .agent = "comux",
+                    .mode = "collab",
+                    .tool = .{ .kind = .exact, .value = sh },
+                    .action = .ask,
+                });
+            }
         }
     }
 
@@ -468,30 +505,88 @@ pub fn describe(scratch: Allocator, host: HostInfo) ![]const u8 {
     var hints = std.ArrayList(Rule).init(scratch);
     try hints.append(.{
         .name = "comux_env_and_session",
-        .description = "init probes zellij > rmux > tmux > system shell, excludes inactive tools, and records comux_env (backend, os_family, os, arch, host_shell, degraded) and comux_session_id in SessionState.",
+        .description = "resolve probes zellij > rmux > tmux > system shell to project active tools, and on-session-created records comux_env (backend, os_family, os, arch, host_shell, degraded) and comux_session_id in SessionState.",
     });
     if (host.description) |description| {
         try hints.append(.{ .name = "host_environment", .description = description });
     }
 
-    const mode = Mode{
-        .name = "collab",
-        .description = "Human-in-the-loop shared-screen terminal collaboration.",
-        .prompt = collab_prompt,
-        .role = .both,
-        .permissions = permissions.items,
-    };
-
-    const agent = Agent{
-        .name = "comux",
-        .modes = &.{mode},
+    return .{
         .tools = tools.items,
+        .permissions = permissions.items,
         .variables = .{
             .description = "CoMux shared-terminal collaborative agent.",
             .rules = &rules,
             .hints = hints.items,
         },
     };
+}
+
+pub fn describe(scratch: Allocator, host: HostInfo) ![]const u8 {
+    const built = try buildCatalog(scratch, host, .all);
+    const mode = Mode{
+        .name = "collab",
+        .description = "Human-in-the-loop shared-screen terminal collaboration.",
+        .prompt = collab_prompt,
+        .role = .both,
+        .permissions = built.permissions,
+    };
+
+    const agent = Agent{
+        .name = "comux",
+        .modes = &.{mode},
+        .tools = built.tools,
+        .variables = built.variables,
+    };
 
     return std.json.stringifyAlloc(scratch, &[_]Agent{agent}, .{ .emit_null_optional_fields = false });
+}
+
+pub fn resolve(scratch: Allocator, host: HostInfo, agent_name: []const u8, mode_name: []const u8) !ResolvedCatalog {
+    return resolveWithFilter(scratch, host, agent_name, mode_name, .all);
+}
+
+pub fn resolveWithFilter(
+    scratch: Allocator,
+    host: HostInfo,
+    agent_name: []const u8,
+    mode_name: []const u8,
+    filter: ToolFilter,
+) !ResolvedCatalog {
+    const identities = try std.json.parseFromSliceLeaky([]const AgentIdentity, scratch, @embedFile("catalog.json"), .{ .max_value_len = 8192 });
+    if (identities.len != 1 or !eq(agent_name, identities[0].name)) {
+        return error.UnknownAgent;
+    }
+    const identity = identities[0];
+    var found_mode = false;
+    for (identity.modes) |mode| {
+        if (eq(mode_name, mode.name)) {
+            found_mode = true;
+            break;
+        }
+    }
+    if (!found_mode) return error.UnknownMode;
+
+    const built = try buildCatalog(scratch, host, filter);
+    const mode_permissions = if (built.permissions.len > 0)
+        &[_]ModePermissions{.{ .mode = "collab", .permissions = built.permissions }}
+    else
+        &[_]ModePermissions{};
+
+    const resolved_json = try std.json.stringifyAlloc(scratch, .{
+        .identity = identity,
+        .mode = mode_name,
+        .availability = "ready",
+        .variables = built.variables,
+    }, .{ .emit_null_optional_fields = false });
+    const projection_json = try std.json.stringifyAlloc(scratch, .{
+        .agent = identity.name,
+        .mode = mode_name,
+        .tools = built.tools,
+        .permissions = mode_permissions,
+    }, .{ .emit_null_optional_fields = false });
+    return .{
+        .resolved_json = resolved_json,
+        .projection_json = projection_json,
+    };
 }

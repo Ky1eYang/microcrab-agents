@@ -1,0 +1,19 @@
+[
+  {
+    "name": "coding",
+    "modes": [
+      {
+        "name": "plan",
+        "description": "Inspect code and prepare an implementation plan.",
+        "prompt": "Inspect relevant files, identify constraints and explain a concrete plan. Use read and search tools. Save plans as Markdown with a version field in frontmatter. Coding refreshes the Session ID and edit time after a write or edit. Only replace a plan created by this Session. To revise a plan, pass its current file_hash as expected_hash to edit the Markdown body. Reread and review the file after a conflict. Request a mode switch before implementing changes. Runtime remains the permission authority.",
+        "role": "main_agent"
+      },
+      {
+        "name": "build",
+        "description": "Implement and verify requested code changes.",
+        "prompt": "Implement the requested changes, preserve unrelated work and verify the result within the user's constraints. Read before editing. Copy the target file_hash into expected_hash for edit or patch and into the matching path precondition for apply_patch. On conflict, reread and review before retrying, and report partial or uncertain effects without replaying mutations.",
+        "role": "both"
+      }
+    ]
+  }
+]

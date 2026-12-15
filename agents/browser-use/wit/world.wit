@@ -1,15 +1,19 @@
 package microcrab:browser-use@0.6.0;
 
 world browser-use {
-  include microcrab:agent/agent@0.11.0;
-  import microcrab:agent/tool-content@0.11.1;
-  export microcrab:agent/framed-invoke@0.11.1;
-  import microcrab:net-transport/transport@0.2.0;
+  include microcrab:agent/essential@0.13.2;
+  include microcrab:agent/creation@0.13.2;
+  include microcrab:agent/tools@0.13.2;
+  import microcrab:agent/tool-content@0.13.2;
+  export microcrab:agent/framed-invoke@0.13.2;
+  import microcrab:auxiliary/net-transport@0.12.0;
 }
 
 world browser-use-outer {
-  include microcrab:agent/agent@0.11.0;
-  import microcrab:agent/tool-content@0.11.1;
-  export microcrab:agent/framed-invoke@0.11.1;
+  include microcrab:agent/essential@0.13.2;
+  include microcrab:agent/creation@0.13.2;
+  include microcrab:agent/tools@0.13.2;
+  import microcrab:agent/tool-content@0.13.2;
+  export microcrab:agent/framed-invoke@0.13.2;
   import microcrab:host/net@0.2.0;
 }

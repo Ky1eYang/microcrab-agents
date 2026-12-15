@@ -8,8 +8,8 @@ for (const { module: ns, name } of WebAssembly.Module.imports(module)) {
     (imports[ns] ??= {})[name] = () => assert.fail(`unexpected Coding import ${ns}/${name}`);
 }
 const root = '[export]$root';
-const framed = 'microcrab:agent/framed-invoke@0.11.1';
-const content = 'microcrab:agent/tool-content@0.11.1';
+const framed = 'microcrab:agent/framed-invoke@0.13.2';
+const content = 'microcrab:agent/tool-content@0.13.2';
 const invocation = 91;
 const frameSize = 65536;
 const file = Buffer.from('é'.repeat(frameSize + 100));
@@ -30,7 +30,7 @@ let invalidHost = false;
 let initializing = false;
 imports['microcrab:host/host-info@0.2.0']['host-info'] = at => writeList(ok(at, 16, 4), invalidHost ? '{}' : JSON.stringify({
     os_family: 'unix', os: 'linux', arch: 'x86_64', shell: 'bash', path_separator: '/', newline: '\n',
-    capabilities: initializing ? [] : ['filesystem.stat', 'filesystem.open', 'filesystem.read', 'filesystem.close', 'process'],
+    capabilities: initializing ? [] : ['filesystem.stat', 'filesystem.open', 'filesystem.read', 'filesystem.close', 'process', 'resolve.probes'],
 }));
 Object.assign(imports['microcrab:host/fs@0.2.0'], {
     stat(ptr, len, at) {
@@ -51,7 +51,7 @@ Object.assign(imports['microcrab:host/fs@0.2.0'], {
         ok(at, 16, 4);
     },
 });
-imports['microcrab:process/runner@0.1.0'].run = (_spec, at) => {
+imports['microcrab:auxiliary/process@0.12.0'].run = (_spec, at) => {
     const payload = ok(at, 56, 8) + 8;
     if (job) {
         bytes(at + 8, 1)[0] = 1;
@@ -67,6 +67,11 @@ imports['microcrab:process/runner@0.1.0'].run = (_spec, at) => {
         writeList(payload + 20, 'short out');
         writeList(payload + 28, 'short err');
     }
+};
+imports['microcrab:auxiliary/process@0.12.0'].probe = (_progPtr, _progLen, _argsPtr, _argsLen, _hasCwd, _cwdPtr, _cwdLen, _envPtr, _envLen, _hasPty, _ptyRows, _ptyCols, _capture, _detach, _timeoutMs, at) => {
+    const payload = ok(at, 16, 4);
+    bytes(payload, 1)[0] = 1;
+    put32(payload + 4, 0);
 };
 Object.assign(imports[content], {
     'read-arguments'(id, limit, at) {
@@ -118,8 +123,9 @@ imports['[export]' + framed]['[task-return]invoke-framed'] = (...args) => receiv
 let rejectInit = false;
 let truncated = false;
 let initialized;
-const mutation = 'microcrab:agent/mutation@0.11.0';
-imports['microcrab:fs-lister/lister@0.1.0']['list-batch'] = (paths, count, ...args) => {
+let resolved;
+const mutation = 'microcrab:agent/mutation@0.13.2';
+imports['microcrab:auxiliary/fs-lister@0.12.0']['list-batch'] = (paths, count, ...args) => {
     assert.deepEqual([count, getText(paths)], [1, '.']);
     const at = args.at(-1);
     ok(at, 16, 4);
@@ -158,8 +164,11 @@ imports['microcrab:session/session@0.6.0']['eval-rhai'] = (sp, sn, tag, ap, an, 
         writeList(at + 8, 'fixture refusal');
     } else writeList(at + 4, 'null');
 };
-imports[root]['[task-return]init'] = (tag, cp, cn, mp, mn) => {
+imports[root]['[task-return]on-session-created'] = (tag, cp, cn, mp, mn) => {
     initialized = [tag, stringAt(cp, cn), stringAt(mp, mn)];
+};
+imports[root]['[task-return]resolve'] = (tag, ptr, len) => {
+    resolved = [tag, stringAt(ptr, len)];
 };
 let travelled;
 imports['[export]' + mutation]['[task-return]travel-mutation'] = (tag, cp, cn, mp, mn) => {
@@ -181,12 +190,32 @@ function invoke(name, argBytes, framing = false, rejectFrame) {
 function checkLifecycle() {
     for (const malformed of [false, true]) {
         invalidHost = malformed;
-        const at = guest.describe();
-        assert.equal(get8(at), Number(malformed));
-        const value = getText(at + 4);
-        if (malformed) assert.equal(value, 'MissingField');
-        else assert.equal(JSON.parse(value)[0].name, 'coding');
-        guest.cabi_post_describe(at);
+        resolved = undefined;
+        guest['[async-lift-stackful]resolve'](...alloc('coding'), ...alloc('build'), ...alloc('{}'));
+        assert(resolved);
+        assert.equal(resolved[0], Number(malformed));
+        if (malformed) {
+            assert.equal(resolved[1], 'MissingField');
+            const missing = guest['project-tools']();
+            assert.equal(get8(missing), 1);
+            guest['cabi_post_project-tools'](missing);
+        } else {
+            const parsed = JSON.parse(resolved[1]);
+            assert.equal(parsed.identity.name, 'coding');
+            assert.equal(parsed.mode, 'build');
+            const at = guest['project-tools']();
+            assert.equal(get8(at), 0);
+            const proj = JSON.parse(getText(at + 4));
+            assert.equal(proj.agent, 'coding');
+            const projectedNames = proj.tools.map(t => t.name);
+            assert(projectedNames.includes('git'));
+            assert(projectedNames.includes('rg'));
+            assert(!projectedNames.includes('grep'));
+            guest['cabi_post_project-tools'](at);
+            const exhausted = guest['project-tools']();
+            assert.equal(get8(exhausted), 1);
+            guest['cabi_post_project-tools'](exhausted);
+        }
     }
     invalidHost = false;
     initializing = true;
@@ -194,7 +223,7 @@ function checkLifecycle() {
         truncated = limit;
         rejectInit = rejected;
         initialized = undefined;
-        guest['[async-lift-stackful]init']();
+        guest['[async-lift-stackful]on-session-created'](0);
         assert.deepEqual(initialized, rejected
             ? [1, 'denied', 'could not publish glob_ignored: fixture refusal'] : [0, '', '']);
     }

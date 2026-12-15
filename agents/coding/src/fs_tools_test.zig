@@ -398,3 +398,37 @@ test "layered runGlob narrows literal prefixes before wildcards" {
     try expectStringSlicesEqual(&.{"crates"}, batch.recorded_waves.items[1]);
     try expectStringSlicesEqual(&.{"crates/session"}, batch.recorded_waves.items[2]);
 }
+
+test "glob keeps its traversal budget across waves and reports match overflow separately" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const scratch = arena.allocator();
+    var mock = MockFs.init(scratch);
+    // The root directory contains one entry. The next wave exactly fills the budget.
+    for (0..16_383) |i| try mock.putFile(try std.fmt.allocPrint(scratch, "wide/{d}.txt", .{i}), "");
+    var batch = BatchMockFs.init(scratch, &mock);
+    var request = types.GlobRequest{
+        .root = ".",
+        .pattern = "wide/*.txt",
+        .include_hidden = false,
+        .include_directories = false,
+        .max_results = 1,
+    };
+    const exact = (try fs_tools.runGlob(scratch, &batch, request, &.{}, "/")).ok;
+    try std.testing.expectEqual(1, exact.entries.len);
+    try std.testing.expect(exact.truncated);
+    try std.testing.expect(exact.scan_incomplete == null);
+
+    try mock.putFile("wide/extra.txt", "");
+    const both = (try fs_tools.runGlob(scratch, &batch, request, &.{}, "/")).ok;
+    try std.testing.expect(both.truncated);
+    try std.testing.expect(both.scan_incomplete.?.reason == .entries);
+    try std.testing.expectEqual(16_384, both.scan_incomplete.?.limit);
+    try std.testing.expectEqual(16_385, both.scan_incomplete.?.observed);
+
+    request.pattern = "wide/*.missing";
+    const partial = (try fs_tools.runGlob(scratch, &mock, request, &.{}, "/")).ok;
+    try std.testing.expectEqual(0, partial.entries.len);
+    try std.testing.expect(!partial.truncated);
+    try std.testing.expect(partial.scan_incomplete.?.reason == .entries);
+}

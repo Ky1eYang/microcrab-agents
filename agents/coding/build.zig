@@ -108,12 +108,16 @@ fn addWitTree(b: *std.Build) std.Build.LazyPath {
     const wit = b.addWriteFiles();
     _ = wit.addCopyFile(b.path("wit/world.wit"), "world.wit");
     for ([_][]const u8{
-        "deps/agent/agent.wit",
-        "deps/agent-framed/agent.wit",
+        "deps/agent/essential.wit",
+        "deps/agent/framed.wit",
+        "deps/agent/mutation.wit",
+        "deps/agent/lifecycle.wit",
+        "deps/agent/round.wit",
+        "deps/agent/collaboration.wit",
+        "deps/auxiliary/fs-lister.wit",
+        "deps/auxiliary/process.wit",
         "deps/host/host.wit",
         "deps/session/session.wit",
-        "deps/process/world.wit",
-        "deps/fs-lister/world.wit",
     }) |file| {
         _ = wit.addCopyFile(b.path(b.fmt("wit/{s}", .{file})), file);
     }
@@ -184,6 +188,8 @@ fn addComposedCodingComponent(
         "cargo", "run", "--release", "--offline", "--locked", "--quiet", "--",
     });
     run_compose.setCwd(shared.builder.path("tools/compose"));
+    run_compose.addArg("--catalog");
+    run_compose.addFileArg(b.path("src/catalog.json"));
     run_compose.addFileArg(outer_shell);
     run_compose.addFileArg(fs_lister_aux);
     run_compose.addFileArg(process_aux);
@@ -206,12 +212,13 @@ fn addCodingAbiStackful(wasm: *std.Build.Step.Compile, coding_abi: *std.Build.Mo
     wasm.root_module.addImport("coding_abi", coding_abi);
     wasm.root_module.export_symbol_names = &.{
         "cabi_realloc",
-        "[async-lift-stackful]init",
-        "describe",
-        "cabi_post_describe",
+        "[async-lift-stackful]on-session-created",
+        "[async-lift-stackful]resolve",
+        "project-tools",
+        "cabi_post_project-tools",
         "[async-lift-stackful]invoke",
-        "[async-lift-stackful]microcrab:agent/framed-invoke@0.11.1#invoke-framed",
-        "[async-lift-stackful]microcrab:agent/mutation@0.11.0#travel-mutation",
+        "[async-lift-stackful]microcrab:agent/framed-invoke@0.13.2#invoke-framed",
+        "[async-lift-stackful]microcrab:agent/mutation@0.13.2#travel-mutation",
     };
 }
 

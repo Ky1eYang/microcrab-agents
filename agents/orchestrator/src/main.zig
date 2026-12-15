@@ -10,13 +10,15 @@ const async_abi = abi.async_abi;
 const invocation = abi.invocation;
 const codec = abi.codec;
 const memory = abi.wasm_abi;
+const projection = abi.projection;
 const Allocator = std.mem.Allocator;
 
 comptime {
     _ = memory.cabi_realloc;
-    @export(entryInit, .{ .name = "[async-lift-stackful]init" });
-    @export(entryDescribe, .{ .name = "describe" });
-    @export(postDescribe, .{ .name = "cabi_post_describe" });
+    @export(entryOnSessionCreated, .{ .name = "[async-lift-stackful]on-session-created" });
+    @export(entryResolve, .{ .name = "[async-lift-stackful]resolve" });
+    @export(entryProjectTools, .{ .name = "project-tools" });
+    @export(postProjectTools, .{ .name = "cabi_post_project-tools" });
     @export(entryInvoke, .{ .name = "[async-lift-stackful]invoke" });
     @export(entryInvokeFramed, .{ .name = invocation.framed_export });
 }
@@ -33,7 +35,8 @@ fn fetchHostInfo(scratch: Allocator) types.Result(catalog.HostInfo, []const u8) 
     return .{ .ok = catalog.parseHost(scratch, imported) catch |err| return .{ .err = @errorName(err) } };
 }
 
-fn entryInit() callconv(.C) void {
+fn entryOnSessionCreated(origin: u32) callconv(.C) void {
+    _ = origin;
     var arena = std.heap.ArenaAllocator.init(memory.allocator);
     defer arena.deinit();
     const scratch = arena.allocator();
@@ -41,7 +44,7 @@ fn entryInit() callconv(.C) void {
     const host = switch (fetchHostInfo(scratch)) {
         .ok => |h| h,
         .err => |msg| {
-            async_abi.wasm.returnInitFailed("host_info_unavailable", msg);
+            async_abi.wasm.returnOnSessionCreatedFailed("host_info_unavailable", msg);
             return;
         },
     };
@@ -55,35 +58,74 @@ fn entryInit() callconv(.C) void {
             .process_linked = host.linked("process"),
         },
     }, .{}) catch |err| {
-        async_abi.wasm.returnInitFailed("init_encode_failed", @errorName(err));
+        async_abi.wasm.returnOnSessionCreatedFailed("init_encode_failed", @errorName(err));
         return;
     };
 
     switch (abi.session.eval(scratch, rhai.init_script, args_json)) {
-        .ok => async_abi.wasm.returnInitReady(),
+        .ok => async_abi.wasm.returnOnSessionCreatedReady(),
         .err => |failure| {
             const msg = std.fmt.allocPrint(scratch, "could not initialize orchestrator state: {s}", .{failure.message}) catch failure.message;
-            async_abi.wasm.returnInitFailed(@tagName(failure.code), msg);
+            async_abi.wasm.returnOnSessionCreatedFailed(@tagName(failure.code), msg);
         },
     }
 }
 
-fn entryDescribe() callconv(.C) u32 {
+fn entryResolve(
+    agent_ptr: u32,
+    agent_len: u32,
+    mode_ptr: u32,
+    mode_len: u32,
+    boot_ptr: u32,
+    boot_len: u32,
+) callconv(.C) void {
+    defer codec.releaseInput(agent_ptr, agent_len);
+    defer codec.releaseInput(mode_ptr, mode_len);
+    defer codec.releaseInput(boot_ptr, boot_len);
+
+    projection.clear();
+
     var arena = std.heap.ArenaAllocator.init(memory.allocator);
     defer arena.deinit();
     const scratch = arena.allocator();
 
-    const result: types.DescribeResult = switch (fetchHostInfo(scratch)) {
-        .ok => |host| if (catalog.describe(scratch, host)) |json| .{ .ok = json } else |err| .{ .err = @errorName(err) },
-        .err => |message| .{ .err = message },
+    const agent_name = codec.view(agent_ptr, agent_len);
+    const mode_name = codec.view(mode_ptr, mode_len);
+    const bootstrap = codec.view(boot_ptr, boot_len);
+    validateUtf8(agent_name);
+    validateUtf8(mode_name);
+    validateUtf8(bootstrap);
+
+    projection.validateBootstrapObject(scratch, bootstrap) catch {
+        async_abi.wasm.returnResolveErr("Resolve bootstrap must be a JSON object");
+        return;
     };
-    const bytes = codec.alloc(types.DescribeResult);
-    codec.lower(types.DescribeResult, result, bytes);
-    return codec.pointer(bytes);
+
+    const host = switch (fetchHostInfo(scratch)) {
+        .ok => |value| value,
+        .err => |message| {
+            async_abi.wasm.returnResolveErr(message);
+            return;
+        },
+    };
+
+    const resolved = catalog.resolve(scratch, host, agent_name, mode_name) catch |err| {
+        async_abi.wasm.returnResolveErr(@errorName(err));
+        return;
+    };
+    projection.store(resolved.projection_json) catch |err| {
+        async_abi.wasm.returnResolveErr(@errorName(err));
+        return;
+    };
+    async_abi.wasm.returnResolveOk(resolved.resolved_json);
 }
 
-fn postDescribe(address: u32) callconv(.C) void {
-    codec.release(types.DescribeResult, address);
+fn entryProjectTools() callconv(.C) u32 {
+    return projection.entryProjectTools();
+}
+
+fn postProjectTools(address: u32) callconv(.C) void {
+    projection.postProjectTools(address);
 }
 
 fn entryInvoke(name_ptr: u32, name_len: u32, args_ptr: u32, args_len: u32) callconv(.C) void {

@@ -1,6 +1,6 @@
 .{
     .name = "microcrab-agent-comux",
-    .version = "0.1.0",
+    .version = "0.6.19",
     .minimum_zig_version = "0.13.0",
     .dependencies = .{
         .shared = .{ .path = "../../shared" },

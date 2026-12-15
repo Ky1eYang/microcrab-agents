@@ -53,11 +53,12 @@ pub fn build(b: *std.Build) void {
     guest.root_module.addOptions("browser_options", options);
     guest.root_module.export_symbol_names = &.{
         "cabi_realloc",
-        "[async-lift-stackful]init",
-        "describe",
-        "cabi_post_describe",
+        "[async-lift-stackful]on-session-created",
+        "[async-lift-stackful]resolve",
+        "project-tools",
+        "cabi_post_project-tools",
         "[async-lift-stackful]invoke",
-        "[async-lift-stackful]microcrab:agent/framed-invoke@0.11.1#invoke-framed",
+        "[async-lift-stackful]microcrab:agent/framed-invoke@0.13.2#invoke-framed",
     };
 
     const wire = b.addSystemCommand(&.{"node"});
@@ -69,11 +70,15 @@ pub fn build(b: *std.Build) void {
     const wit = b.addWriteFiles();
     for ([_][]const u8{
         "world.wit",
-        "deps/agent/agent.wit",
-        "deps/agent-framed/agent.wit",
+        "deps/agent/essential.wit",
+        "deps/agent/framed.wit",
+        "deps/agent/mutation.wit",
+        "deps/agent/lifecycle.wit",
+        "deps/agent/round.wit",
+        "deps/agent/collaboration.wit",
+        "deps/auxiliary/net-transport.wit",
         "deps/host/host.wit",
         "deps/session/session.wit",
-        "deps/net-transport/world.wit",
     }) |file| {
         _ = wit.addCopyFile(b.path(b.fmt("wit/{s}", .{file})), file);
     }
@@ -141,6 +146,8 @@ pub fn build(b: *std.Build) void {
         "--",
     });
     run_compose.setCwd(shared_dep.builder.path("tools/compose"));
+    run_compose.addArg("--catalog");
+    run_compose.addFileArg(b.path("src/catalog.json"));
     run_compose.addFileArg(outer_shell);
     run_compose.addFileArg(transport_component);
     run_compose.addFileArg(raw_artifact);

@@ -346,7 +346,27 @@ fn renderGlob(scratch: Allocator, output: types.GlobOutput, limit: u64) Allocato
         groups.appendAssumeCapacity(.{ .kind = kind, .path = remaining[0..written] });
         remaining = remaining[written..];
     }
-    return json(scratch, .{ .groups = groups.constSlice(), .truncated = output.truncated });
+    return .{ .ok = try std.json.stringifyAlloc(scratch, .{
+        .groups = groups.constSlice(),
+        .truncated = output.truncated,
+        .scan_incomplete = output.scan_incomplete,
+    }, .{ .emit_null_optional_fields = false }) };
+}
+
+test "glob JSON keeps complete responses stable and explains incomplete scans" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const scratch = arena.allocator();
+    var result = types.GlobOutput{ .entries = &.{}, .truncated = false };
+    try std.testing.expectEqualStrings("{\"groups\":[],\"truncated\":false}", (try renderGlob(scratch, result, 1)).ok);
+    result.scan_incomplete = .{ .reason = .entries, .limit = 16_384, .observed = 16_385 };
+    const partial = try std.json.parseFromSliceLeaky(std.json.Value, scratch, (try renderGlob(scratch, result, 1)).ok, .{});
+    try std.testing.expect(!partial.object.get("truncated").?.bool);
+    const detail = partial.object.get("scan_incomplete").?.object;
+    try std.testing.expectEqualStrings("entries", detail.get("reason").?.string);
+    try std.testing.expectEqual(16_384, detail.get("limit").?.integer);
+    try std.testing.expectEqual(16_385, detail.get("observed").?.integer);
+    try std.testing.expect(std.mem.indexOf(u8, detail.get("guidance").?.string, "root") != null);
 }
 
 fn renderGrep(scratch: Allocator, output: types.GrepOutput, limit: u64, bytes: usize) Allocator.Error!Result([]const u8, ToolFailure) {

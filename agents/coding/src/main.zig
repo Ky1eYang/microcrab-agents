@@ -14,16 +14,18 @@ const async_abi = abi.async_abi;
 const invocation = abi.invocation;
 const codec = abi.codec;
 const memory = abi.wasm_abi;
+const projection = abi.projection;
 const Allocator = std.mem.Allocator;
 
 comptime {
     _ = memory.cabi_realloc;
-    @export(entryInit, .{ .name = "[async-lift-stackful]init" });
-    @export(entryDescribe, .{ .name = "describe" });
-    @export(postDescribe, .{ .name = "cabi_post_describe" });
+    @export(entryOnSessionCreated, .{ .name = "[async-lift-stackful]on-session-created" });
+    @export(entryResolve, .{ .name = "[async-lift-stackful]resolve" });
+    @export(entryProjectTools, .{ .name = "project-tools" });
+    @export(postProjectTools, .{ .name = "cabi_post_project-tools" });
     @export(entryInvoke, .{ .name = "[async-lift-stackful]invoke" });
     @export(entryInvokeFramed, .{ .name = invocation.framed_export });
-    @export(entryTravelMutation, .{ .name = "[async-lift-stackful]microcrab:agent/mutation@0.11.0#travel-mutation" });
+    @export(entryTravelMutation, .{ .name = "[async-lift-stackful]microcrab:agent/mutation@0.13.2#travel-mutation" });
 }
 
 const GlobIgnoredValue = union(enum) {
@@ -59,7 +61,9 @@ const LiveFs = struct {
     pub const listBatch = abi.fs_lister.listBatch;
 };
 
-fn probeCommandSuccess(scratch: Allocator, program: []const u8, args: []const []const u8) bool {
+const ProbeOutcome = enum { available, unavailable, unauthorized };
+
+fn probeCommandStatus(scratch: Allocator, program: []const u8, args: []const []const u8) ProbeOutcome {
     const res = abi.process_runner.probe(scratch, .{
         .program = program,
         .args = args,
@@ -69,19 +73,25 @@ fn probeCommandSuccess(scratch: Allocator, program: []const u8, args: []const []
         .capture = .pipes,
     }, 1500);
     return switch (res) {
-        .exited => |code| code != null and code.? == 0,
-        else => false,
+        .exited => |code| if (code != null and code.? == 0) .available else .unavailable,
+        .spawn_error => |err| if (err.category == .permission) .unauthorized else .unavailable,
+        else => .unavailable,
     };
 }
 
-fn entryInit() callconv(.C) void {
+fn probeCommandSuccess(scratch: Allocator, program: []const u8, args: []const []const u8) bool {
+    return probeCommandStatus(scratch, program, args) == .available;
+}
+
+fn entryOnSessionCreated(origin: u32) callconv(.C) void {
+    _ = origin;
     var arena = std.heap.ArenaAllocator.init(memory.allocator);
     defer arena.deinit();
     const scratch = arena.allocator();
 
     var agent_docs: []const []const u8 = &.{};
     const glob_ignored: GlobIgnoredValue = switch (fs_tools.discoverWorkspaceInit(scratch, LiveFs) catch |err| {
-        async_abi.wasm.returnInitFailed("glob_ignored_oom", @errorName(err));
+        async_abi.wasm.returnOnSessionCreatedFailed("glob_ignored_oom", @errorName(err));
         return;
     }) {
         .ok => |scan| blk: {
@@ -99,29 +109,13 @@ fn entryInit() callconv(.C) void {
 
     var git_available = false;
     var rg_available = false;
-    var excluded_tools = std.ArrayList([]const u8).init(scratch);
     switch (fetchHostInfo(scratch)) {
         .ok => |host| {
             if (host.offers("git")) {
                 git_available = probeCommandSuccess(scratch, "git", &.{"--version"});
-                if (!git_available) excluded_tools.append("git") catch {
-                    async_abi.wasm.returnInitFailed("init_oom", "out of memory");
-                    return;
-                };
             }
             if (host.offers("rg")) {
                 rg_available = probeCommandSuccess(scratch, "rg", &.{"--version"});
-                if (rg_available) {
-                    if (host.offers("grep")) excluded_tools.append("grep") catch {
-                        async_abi.wasm.returnInitFailed("init_oom", "out of memory");
-                        return;
-                    };
-                } else {
-                    excluded_tools.append("rg") catch {
-                        async_abi.wasm.returnInitFailed("init_oom", "out of memory");
-                        return;
-                    };
-                }
             }
         },
         .err => {},
@@ -130,19 +124,18 @@ fn entryInit() callconv(.C) void {
     const args_json = std.json.stringifyAlloc(scratch, .{
         .glob_ignored = glob_ignored,
         .agent_docs = agent_docs,
-        .excluded_tools = excluded_tools.items,
         .git_available = git_available,
         .rg_available = rg_available,
     }, .{}) catch |err| {
-        async_abi.wasm.returnInitFailed("glob_ignored_encode_failed", @errorName(err));
+        async_abi.wasm.returnOnSessionCreatedFailed("glob_ignored_encode_failed", @errorName(err));
         return;
     };
 
     switch (abi.session.eval(scratch, init_script, args_json)) {
-        .ok => async_abi.wasm.returnInitReady(),
+        .ok => async_abi.wasm.returnOnSessionCreatedReady(),
         .err => |failure| {
             const msg = std.fmt.allocPrint(scratch, "could not publish glob_ignored: {s}", .{failure.message}) catch failure.message;
-            async_abi.wasm.returnInitFailed(@tagName(failure.code), msg);
+            async_abi.wasm.returnOnSessionCreatedFailed(@tagName(failure.code), msg);
         },
     }
 }
@@ -155,22 +148,80 @@ fn fetchHostInfo(scratch: Allocator) types.Result(catalog.HostInfo, []const u8) 
     return .{ .ok = catalog.parseHost(scratch, imported) catch |err| return .{ .err = @errorName(err) } };
 }
 
-fn entryDescribe() callconv(.C) u32 {
+fn entryResolve(
+    agent_ptr: u32,
+    agent_len: u32,
+    mode_ptr: u32,
+    mode_len: u32,
+    boot_ptr: u32,
+    boot_len: u32,
+) callconv(.C) void {
+    defer codec.releaseInput(agent_ptr, agent_len);
+    defer codec.releaseInput(mode_ptr, mode_len);
+    defer codec.releaseInput(boot_ptr, boot_len);
+
+    projection.clear();
+
     var arena = std.heap.ArenaAllocator.init(memory.allocator);
     defer arena.deinit();
     const scratch = arena.allocator();
 
-    const result: types.DescribeResult = switch (fetchHostInfo(scratch)) {
-        .ok => |host| if (catalog.describe(scratch, host)) |json| .{ .ok = json } else |err| .{ .err = @errorName(err) },
-        .err => |message| .{ .err = message },
+    const agent_name = codec.view(agent_ptr, agent_len);
+    const mode_name = codec.view(mode_ptr, mode_len);
+    const bootstrap = codec.view(boot_ptr, boot_len);
+    validateUtf8(agent_name);
+    validateUtf8(mode_name);
+    validateUtf8(bootstrap);
+
+    projection.validateBootstrapObject(scratch, bootstrap) catch {
+        async_abi.wasm.returnResolveErr("Resolve bootstrap must be a JSON object");
+        return;
     };
-    const bytes = codec.alloc(types.DescribeResult);
-    codec.lower(types.DescribeResult, result, bytes);
-    return codec.pointer(bytes);
+
+    const host = switch (fetchHostInfo(scratch)) {
+        .ok => |value| value,
+        .err => |message| {
+            async_abi.wasm.returnResolveErr(message);
+            return;
+        },
+    };
+
+    var probe_availability: catalog.ProbeAvailability = .{};
+    if (host.linked("resolve.probes")) {
+        var unauthorized = false;
+        if (host.offers("git")) {
+            switch (probeCommandStatus(scratch, "git", &.{"--version"})) {
+                .available => probe_availability.git = true,
+                .unavailable => probe_availability.git = false,
+                .unauthorized => unauthorized = true,
+            }
+        }
+        if (!unauthorized and host.offers("rg")) {
+            switch (probeCommandStatus(scratch, "rg", &.{"--version"})) {
+                .available => probe_availability.rg = true,
+                .unavailable => probe_availability.rg = false,
+                .unauthorized => {},
+            }
+        }
+    }
+
+    const resolved = catalog.resolveWithProbe(scratch, host, agent_name, mode_name, probe_availability) catch |err| {
+        async_abi.wasm.returnResolveErr(@errorName(err));
+        return;
+    };
+    projection.store(resolved.projection_json) catch |err| {
+        async_abi.wasm.returnResolveErr(@errorName(err));
+        return;
+    };
+    async_abi.wasm.returnResolveOk(resolved.resolved_json);
 }
 
-fn postDescribe(address: u32) callconv(.C) void {
-    codec.release(types.DescribeResult, address);
+fn entryProjectTools() callconv(.C) u32 {
+    return projection.entryProjectTools();
+}
+
+fn postProjectTools(address: u32) callconv(.C) void {
+    projection.postProjectTools(address);
 }
 
 fn entryInvoke(name_ptr: u32, name_len: u32, args_ptr: u32, args_len: u32) callconv(.C) void {

@@ -1,0 +1,11 @@
+{
+  "name": "async-probe",
+  "modes": [
+    {
+      "name": "default",
+      "description": "Default probe mode",
+      "prompt": "",
+      "role": "main_agent"
+    }
+  ]
+}
