@@ -8,8 +8,8 @@ for (const { module: ns, name } of WebAssembly.Module.imports(module)) {
     (imports[ns] ??= {})[name] = () => assert.fail(`unexpected Coding import ${ns}/${name}`);
 }
 const root = '[export]$root';
-const framed = 'microcrab:agent/framed-invoke@0.13.2';
-const content = 'microcrab:agent/tool-content@0.13.2';
+const framed = 'microcrab:agent/framed-invoke@0.13.3';
+const content = 'microcrab:agent/tool-content@0.13.3';
 const invocation = 91;
 const frameSize = 65536;
 const file = Buffer.from('é'.repeat(frameSize + 100));
@@ -124,7 +124,9 @@ let rejectInit = false;
 let truncated = false;
 let initialized;
 let resolved;
-const mutation = 'microcrab:agent/mutation@0.13.2';
+const mutation = 'microcrab:agent/mutation@0.13.3';
+const lifecycle = 'microcrab:agent/lifecycle@0.13.3';
+const slash = 'microcrab:agent/slash@0.13.3';
 imports['microcrab:auxiliary/fs-lister@0.12.0']['list-batch'] = (paths, count, ...args) => {
     assert.deepEqual([count, getText(paths)], [1, '.']);
     const at = args.at(-1);
@@ -140,6 +142,10 @@ imports['microcrab:auxiliary/fs-lister@0.12.0']['list-batch'] = (paths, count, .
         put32(at + 8, 2);
     }
 };
+let lifecycleOutcome;
+let slashCommands;
+let slashResult;
+let evalGoalResponse = { tag: 0, json: JSON.stringify({ recorded: false }) };
 imports['microcrab:session/session@0.6.0']['eval-rhai'] = (sp, sn, tag, ap, an, at) => {
     const script = stringAt(sp, sn);
     if (script === 'mutation::controlled_state()') {
@@ -148,6 +154,17 @@ imports['microcrab:session/session@0.6.0']['eval-rhai'] = (sp, sn, tag, ap, an, 
         bytes(at, 1)[0] = 1;
         bytes(at + 4, 1)[0] = 1; // unavailable
         writeList(at + 8, 'no mutation scope');
+        return;
+    }
+    if (script.includes('coding.goal')) {
+        ok(at, 16, 4);
+        if (evalGoalResponse.tag === 0) {
+            writeList(at + 4, evalGoalResponse.json);
+        } else {
+            bytes(at, 1)[0] = 1;
+            bytes(at + 4, 1)[0] = evalGoalResponse.code;
+            writeList(at + 8, evalGoalResponse.msg);
+        }
         return;
     }
     assert.match(script, /refs::mount_host\(args\.agent_docs\)/);
@@ -173,6 +190,26 @@ imports[root]['[task-return]resolve'] = (tag, ptr, len) => {
 let travelled;
 imports['[export]' + mutation]['[task-return]travel-mutation'] = (tag, cp, cn, mp, mn) => {
     travelled = [tag, stringAt(cp, cn), stringAt(mp, mn)];
+};
+imports['[export]' + lifecycle]['[task-return]on-event'] = (tag, p1, p2, p3, p4) => {
+    lifecycleOutcome = [tag, p1, p2, p3, p4];
+};
+imports['[export]' + slash]['[task-return]list-commands'] = (tag, ptr, len) => {
+    assert.equal(tag, 0);
+    const cmds = [];
+    for (let i = 0; i < len; i++) {
+        const base = ptr + i * 36;
+        cmds.push({
+            name: getText(base),
+            description: getText(base + 8),
+            usage: getText(base + 16),
+            allowWhileBusy: get8(base + 32),
+        });
+    }
+    slashCommands = cmds;
+};
+imports['[export]' + slash]['[task-return]execute-slash'] = (tag, inner, p0, p1, p2, p3, p4) => {
+    slashResult = { tag, inner, p0, p1, p2, p3, p4, text: (tag === 0 && (inner === 0 || inner === 1 || inner === 2)) ? stringAt(p0, p1) : undefined };
 };
 guest = new WebAssembly.Instance(module, imports).exports;
 function invoke(name, argBytes, framing = false, rejectFrame) {
@@ -261,6 +298,11 @@ assert.deepEqual(invoke('read', argumentsAcrossFrames, true), legacy);
 assert.deepEqual(call.frames.map(frame => frame.length), [frameSize, frameSize, Buffer.byteLength(legacy.content) - 2 * frameSize]);
 assert.equal(invoke('read', argumentsAcrossFrames, true, 2).error.code, 'limit');
 assert.equal(call.frames.length, 2, 'write failure stops further output frames');
+evalGoalResponse = { tag: 1, code: 3, msg: 'evidence persistence failed' };
+const evErr = invoke('read', argumentsAcrossFrames);
+assert(evErr.content.includes(file.toString('utf8')), 'content preserved when evidence persistence fails');
+assert.deepEqual(evErr.failure, { kind: 0, code: 'goal_evidence_failed', message: 'evidence persistence failed', retryable: 0 });
+evalGoalResponse = { tag: 0, json: JSON.stringify({ recorded: false }) };
 
 const command = JSON.stringify({ command: 'printf local-fixture' });
 const short = invoke('bash', command);
@@ -270,4 +312,48 @@ job = true;
 const handoff = invoke('bash', command);
 assert.deepEqual(handoff, { process: processId, pid: 247, stdout: 'job out', stderr: 'job err', truncated: 1, includeInitial: 1, mediaType: null });
 assert.deepEqual(invoke('bash', command, true), handoff, 'typed process handoff is preserved');
-console.log('Coding legacy and framed Wasm invocations preserve multi-frame content, final failure, and typed process jobs');
+
+slashCommands = undefined;
+guest['[async-lift-stackful]' + slash + '#list-commands']();
+assert.deepEqual(slashCommands.map((c) => [c.name, c.allowWhileBusy]), [['goal', 0]]);
+
+slashResult = undefined;
+guest['[async-lift-stackful]' + slash + '#execute-slash'](...alloc('goal'), ...alloc('status'), 1n, 1n, 1, 0, 0, 1);
+assert.equal(slashResult.inner, 2); // rejected when session_busy == 1
+
+evalGoalResponse = { tag: 0, json: JSON.stringify({ status: 'direct', message: 'No active Coding goal.' }) };
+slashResult = undefined;
+guest['[async-lift-stackful]' + slash + '#execute-slash'](...alloc('goal'), ...alloc(''), 1n, 1n, 0, 0, 0, 1);
+assert.equal(slashResult.inner, 0);
+assert.equal(slashResult.text, 'No active Coding goal.');
+
+evalGoalResponse = {
+    tag: 0,
+    json: JSON.stringify({
+        status: 'continue',
+        goal: {
+            id: 'g_abi',
+            status: 'active',
+            objective: 'Analyze auth',
+            constraints: [],
+        },
+    }),
+};
+slashResult = undefined;
+guest['[async-lift-stackful]' + slash + '#execute-slash'](...alloc('goal'), ...alloc('Analyze auth'), 1n, 1n, 0, 0, 0, 1);
+assert.equal(slashResult.inner, 1);
+
+lifecycleOutcome = undefined;
+guest['[async-lift-stackful]' + lifecycle + '#on-event'](4, 1n, 1n, 1, 0, 0, 0, 0, 0, 0);
+assert.deepEqual(lifecycleOutcome, [0, 0, 0, 0, 0]);
+
+lifecycleOutcome = undefined;
+guest['[async-lift-stackful]' + lifecycle + '#on-event'](6, 1n, 1n, 0, 0, 0, 0, 0, 0, 0);
+assert.deepEqual(lifecycleOutcome, [0, 0, 0, 0, 0]);
+evalGoalResponse = { tag: 1, code: 3, msg: 'turn ended script failed' };
+lifecycleOutcome = undefined;
+guest['[async-lift-stackful]' + lifecycle + '#on-event'](4, 1n, 1n, 1, 0, 0, 0, 0, 0, 0);
+assert.equal(lifecycleOutcome[0], 1, 'turn-ended failure must propagate through lifecycle result');
+evalGoalResponse = { tag: 0, json: JSON.stringify({ recorded: false }) };
+
+console.log('Coding legacy, framed, slash, and lifecycle 0.13.3 Wasm invocations pass ABI checks');

@@ -310,6 +310,7 @@ pub fn resolveWithProbe(
         .mode = mode_name,
         .availability = "ready",
         .variables = built.variables,
+        .lifecycle_events = &[_][]const u8{ "on-turn-ended", "before-turn-complete" },
     }, .{ .emit_null_optional_fields = false });
     const projection_json = try std.json.stringifyAlloc(scratch, .{
         .agent = identity.name,

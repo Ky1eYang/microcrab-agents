@@ -1,4 +1,4 @@
-//! Coding Guest entry for `microcrab:coding@0.6.0` (`agent@0.11.0` Stackful Async + `fs@0.2.0` + composed `process@0.1.0`).
+//! Coding Guest entry for `microcrab:coding@0.6.0` (`agent@0.13.3` Stackful Async + `fs@0.2.0` + composed `process@0.1.0`).
 const std = @import("std");
 const abi = @import("coding_abi");
 const catalog = @import("catalog.zig");
@@ -9,6 +9,7 @@ const shell = @import("shell.zig");
 const git = @import("git.zig");
 const rg = @import("rg.zig");
 const travel = @import("travel.zig");
+const goal = @import("goal.zig");
 const types = abi.types;
 const async_abi = abi.async_abi;
 const invocation = abi.invocation;
@@ -25,7 +26,10 @@ comptime {
     @export(postProjectTools, .{ .name = "cabi_post_project-tools" });
     @export(entryInvoke, .{ .name = "[async-lift-stackful]invoke" });
     @export(entryInvokeFramed, .{ .name = invocation.framed_export });
-    @export(entryTravelMutation, .{ .name = "[async-lift-stackful]microcrab:agent/mutation@0.13.2#travel-mutation" });
+    @export(entryTravelMutation, .{ .name = "[async-lift-stackful]microcrab:agent/mutation@0.13.3#travel-mutation" });
+    @export(entryLifecycleEvent, .{ .name = "[async-lift-stackful]microcrab:agent/lifecycle@0.13.3#on-event" });
+    @export(entrySlashListCommands, .{ .name = "[async-lift-stackful]microcrab:agent/slash@0.13.3#list-commands" });
+    @export(entrySlashExecute, .{ .name = "[async-lift-stackful]microcrab:agent/slash@0.13.3#execute-slash" });
 }
 
 const GlobIgnoredValue = union(enum) {
@@ -308,8 +312,109 @@ fn invoke(output: invocation.Invocation, scratch: Allocator, name: []const u8, a
         text.invoke(scratch, name, arguments, .{ .fs = LiveFs, .path_separator = host.path_separator }, facts);
 
     switch (result) {
-        .ok => |content| output.returnInvokeFinal(content),
-        .err => |failure| output.returnFailure(failure),
+        .ok => |content| {
+            const ev_failure = goal.recordTextToolEvidence(scratch, abi.session, name, arguments, content, null);
+            output.returnInvokeFinalWithFailure(content, ev_failure);
+        },
+        .err => |failure| {
+            const ev_failure = goal.recordTextToolEvidence(scratch, abi.session, name, arguments, null, failure.code);
+            output.returnFailure(goal.mergeToolFailure(scratch, failure, ev_failure).?);
+        },
+    }
+}
+
+fn entryLifecycleEvent(
+    tag: u32,
+    p0: u64,
+    p1: u64,
+    p2: u32,
+    p3: u32,
+    p4: u32,
+    p5: u32,
+    p6: u32,
+    p7: u32,
+    p8: u32,
+) callconv(.C) void {
+    switch (tag) {
+        0 => {
+            codec.releaseInput(@intCast(p1), p2);
+            if (p3 == 1) codec.releaseInput(p4, p5);
+            if (p6 == 1) codec.releaseInput(p7, p8);
+            async_abi.lifecycle_wasm_0133.returnAck();
+        },
+        4 => {
+            var arena = std.heap.ArenaAllocator.init(memory.allocator);
+            defer arena.deinit();
+            const scratch = arena.allocator();
+            switch (goal.handleTurnEnded(scratch, abi.session, p2)) {
+                .ok => async_abi.lifecycle_wasm_0133.returnAck(),
+                .err => |failure| async_abi.lifecycle_wasm_0133.returnFailure(failure.code, failure.message),
+            }
+        },
+        5 => {
+            if (p0 == 1) codec.releaseInput(@intCast(p1), p2);
+            codec.releaseInput(p3, p4);
+            async_abi.lifecycle_wasm_0133.returnAck();
+        },
+        6 => {
+            var arena = std.heap.ArenaAllocator.init(memory.allocator);
+            defer arena.deinit();
+            const scratch = arena.allocator();
+            switch (goal.evaluateBeforeTurnComplete(scratch, abi.session)) {
+                .ok => async_abi.lifecycle_wasm_0133.returnAck(),
+                .err => |failure| async_abi.lifecycle_wasm_0133.returnFailure(failure.code, failure.message),
+            }
+        },
+        else => async_abi.lifecycle_wasm_0133.returnAck(),
+    }
+}
+
+fn entrySlashListCommands() callconv(.C) void {
+    var arena = std.heap.ArenaAllocator.init(memory.allocator);
+    defer arena.deinit();
+    async_abi.slash_wasm_0133.returnListCommandsOk(arena.allocator(), &goal.catalog_specs);
+}
+
+fn entrySlashExecute(
+    name_ptr: u32,
+    name_len: u32,
+    raw_ptr: u32,
+    raw_len: u32,
+    epoch_id: u64,
+    turn_id: u64,
+    session_busy: u32,
+    has_user_input: u32,
+    batch_index: u32,
+    batch_len: u32,
+) callconv(.C) void {
+    defer codec.releaseInput(name_ptr, name_len);
+    defer codec.releaseInput(raw_ptr, raw_len);
+
+    var arena = std.heap.ArenaAllocator.init(memory.allocator);
+    defer arena.deinit();
+    const scratch = arena.allocator();
+
+    const name = codec.view(name_ptr, name_len);
+    const raw_args = codec.view(raw_ptr, raw_len);
+    validateUtf8(name);
+    validateUtf8(raw_args);
+
+    _ = has_user_input;
+    _ = batch_len;
+    switch (goal.executeSlashWithSession(
+        scratch,
+        abi.session,
+        name,
+        raw_args,
+        epoch_id,
+        turn_id,
+        session_busy != 0,
+        batch_index,
+    )) {
+        .direct_ephemeral => |msg| async_abi.slash_wasm_0133.returnDirectOutput(msg, .ephemeral),
+        .continue_llm => |cont| async_abi.slash_wasm_0133.returnContinueWithLlm(cont.prompt, cont.preamble),
+        .rejected => |reason| async_abi.slash_wasm_0133.returnRejected(reason),
+        .err => |err| async_abi.slash_wasm_0133.returnExecuteErr(err),
     }
 }
 
@@ -328,7 +433,7 @@ fn entryTravelMutation(req_ptr: u32) callconv(.C) void {
     for (req.evidence) |item| validateUtf8(item.sha256);
 
     switch (travel.travelMutation(scratch, req)) {
-        .ok => async_abi.mutation_wasm.returnTravelOk(),
-        .err => |failure| async_abi.mutation_wasm.returnTravelError(failure.code, failure.message),
+        .ok => async_abi.mutation_wasm_0133.returnTravelOk(),
+        .err => |failure| async_abi.mutation_wasm_0133.returnTravelError(failure.code, failure.message),
     }
 }

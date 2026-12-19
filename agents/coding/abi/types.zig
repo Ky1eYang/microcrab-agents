@@ -20,6 +20,15 @@ pub const EvidenceRef = shared.EvidenceRef;
 pub const TravelRequest = shared.TravelRequest;
 pub const TravelFailure = shared.TravelFailure;
 pub const TravelResult = shared.TravelResult;
+pub const LifecycleFailure = shared.LifecycleFailure;
+pub const TurnCompletionEvent = shared.TurnCompletionEvent;
+pub const SlashVisibility = shared.SlashVisibility;
+pub const SlashArgSpec = shared.SlashArgSpec;
+pub const SlashCommandSpec = shared.SlashCommandSpec;
+pub const SlashRequest = shared.SlashRequest;
+pub const SlashDirectOutput = shared.SlashDirectOutput;
+pub const SlashContinueLlm = shared.SlashContinueLlm;
+pub const SlashExecution = shared.SlashExecution;
 
 // --- microcrab:host/fs@0.2.0 types ---
 pub const FileKind = enum { file, directory, symlink, other };

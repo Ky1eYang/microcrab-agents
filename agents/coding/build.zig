@@ -24,7 +24,7 @@ pub fn build(b: *std.Build) void {
     });
     layout_tests.root_module.addImport("agent_abi", agent_abi);
     tests.dependOn(&b.addRunArtifact(layout_tests).step);
-    for ([_][]const u8{ "catalog_test", "fs_tools_test", "text_test", "apply_patch_test", "shell_test", "git_test", "rg_test", "travel_test" }) |name| {
+    for ([_][]const u8{ "catalog_test", "fs_tools_test", "text_test", "apply_patch_test", "shell_test", "git_test", "rg_test", "travel_test", "goal_test" }) |name| {
         const tool_test = b.addTest(.{
             .root_source_file = b.path(b.fmt("src/{s}.zig", .{name})),
             .target = b.host,
@@ -114,6 +114,7 @@ fn addWitTree(b: *std.Build) std.Build.LazyPath {
         "deps/agent/lifecycle.wit",
         "deps/agent/round.wit",
         "deps/agent/collaboration.wit",
+        "deps/agent/slash.wit",
         "deps/auxiliary/fs-lister.wit",
         "deps/auxiliary/process.wit",
         "deps/host/host.wit",
@@ -217,8 +218,11 @@ fn addCodingAbiStackful(wasm: *std.Build.Step.Compile, coding_abi: *std.Build.Mo
         "project-tools",
         "cabi_post_project-tools",
         "[async-lift-stackful]invoke",
-        "[async-lift-stackful]microcrab:agent/framed-invoke@0.13.2#invoke-framed",
-        "[async-lift-stackful]microcrab:agent/mutation@0.13.2#travel-mutation",
+        "[async-lift-stackful]microcrab:agent/framed-invoke@0.13.3#invoke-framed",
+        "[async-lift-stackful]microcrab:agent/mutation@0.13.3#travel-mutation",
+        "[async-lift-stackful]microcrab:agent/lifecycle@0.13.3#on-event",
+        "[async-lift-stackful]microcrab:agent/slash@0.13.3#list-commands",
+        "[async-lift-stackful]microcrab:agent/slash@0.13.3#execute-slash",
     };
 }
 

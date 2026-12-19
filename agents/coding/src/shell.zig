@@ -4,6 +4,7 @@ const std = @import("std");
 const abi = @import("coding_abi");
 const catalog = @import("catalog.zig");
 const support = @import("shell_support.zig");
+const goal = @import("goal.zig");
 const types = abi.types;
 const invocation = abi.invocation;
 const Allocator = std.mem.Allocator;
@@ -81,8 +82,8 @@ pub const runtime = if (builtin.cpu.arch == .wasm32 and builtin.os.tag == .frees
         };
         const outcome = switch (abi.process_runner.run(scratch, spec, .{
             .yield_ms = parsed.yield_ms.value,
-            .final_bytes = 64,
-            .prefix_limit = 65,
+            .final_bytes = final_bytes,
+            .prefix_limit = prefix_limit,
             .allow_short_release = true,
         })) {
             .ok => |o| o,
@@ -92,6 +93,7 @@ pub const runtime = if (builtin.cpu.arch == .wasm32 and builtin.os.tag == .frees
                 return;
             },
         };
+        const shell_tool = host_info.shellName() orelse "shell";
         switch (outcome) {
             .final => |short| {
                 const content = shortOutcomeJson(scratch, short) catch {
@@ -99,9 +101,27 @@ pub const runtime = if (builtin.cpu.arch == .wasm32 and builtin.os.tag == .frees
                     output.returnFailure(f);
                     return;
                 };
-                output.returnInvokeFinalWithFailure(content, shortOutcomeFailure(scratch, short));
+                const failure = shortOutcomeFailure(scratch, short);
+                const ev_outcome = if (failure == null) "exit_0" else "exit_nonzero";
+                const ev_failure = goal.recordToolEvidence(scratch, abi.session, .{
+                    .tool = shell_tool,
+                    .kind = "execute",
+                    .scope = parsed.cwd.value orelse ".",
+                    .outcome = ev_outcome,
+                    .summary = ev_outcome,
+                });
+                output.returnInvokeFinalWithFailure(content, goal.mergeToolFailure(scratch, failure, ev_failure));
             },
             .job => |job| {
+                // WIT `process-job` carries no failure field and Core `turn_facts` tracks live jobs directly.
+                _ = goal.recordToolEvidence(scratch, abi.session, .{
+                    .tool = shell_tool,
+                    .kind = "execute",
+                    .scope = parsed.cwd.value orelse ".",
+                    .outcome = "background_job_started",
+                    .process_id = job.process.id,
+                    .summary = "background_job_started",
+                });
                 output.returnInvokeProcessJob(
                     job.process.id,
                     job.process.pid,

@@ -21,6 +21,7 @@ check crates/agent/wit/agent/mutation.wit wit/deps/agent/mutation.wit
 check crates/agent/wit/agent/lifecycle.wit wit/deps/agent/lifecycle.wit
 check crates/agent/wit/agent/round.wit wit/deps/agent/round.wit
 check crates/agent/wit/agent/collaboration.wit wit/deps/agent/collaboration.wit
+check crates/agent/wit/agent/slash.wit wit/deps/agent/slash.wit
 check crates/agent/wit/host/host.wit wit/deps/host/host.wit
 check crates/agent/wit/session/session.wit wit/deps/session/session.wit
 check crates/agent/wit/auxiliary/process.wit wit/deps/auxiliary/process.wit

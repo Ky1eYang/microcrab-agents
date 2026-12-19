@@ -4,6 +4,7 @@ const std = @import("std");
 const abi = @import("coding_abi");
 const shell = @import("shell.zig");
 const support = @import("shell_support.zig");
+const goal = @import("goal.zig");
 const types = abi.types;
 const invocation = abi.invocation;
 const Allocator = std.mem.Allocator;
@@ -719,6 +720,22 @@ pub const runtime = if (builtin.cpu.arch == .wasm32 and builtin.os.tag == .frees
                 return;
             },
         };
+        const git_scope = if (parsed.paths.value) |paths|
+            (if (paths.len > 0) paths[0] else (parsed.cwd.value orelse "."))
+        else
+            (parsed.cwd.value orelse ".");
+        const git_kind: []const u8 = if (parseCommand(parsed.command.value)) |cmd| switch (cmd) {
+            .status, .diff, .log, .show, .blame, .rev_parse, .ls_files => "inspect",
+            .branch, .worktree, .stash, .tag, .remote => blk: {
+                const is_list = if (parsed.operation.value) |op|
+                    parseOperation(op) == .list
+                else
+                    true;
+                break :blk if (is_list) "inspect" else "mutate";
+            },
+            .add, .restore, .commit, .@"switch", .merge, .rebase, .cherry_pick, .reset, .init, .pull, .clone => "mutate",
+            .fetch, .push => "execute",
+        } else "execute";
         switch (outcome) {
             .final => |short| {
                 const content = shell.shortOutcomeJson(scratch, short) catch {
@@ -726,9 +743,27 @@ pub const runtime = if (builtin.cpu.arch == .wasm32 and builtin.os.tag == .frees
                     output.returnFailure(f);
                     return;
                 };
-                output.returnInvokeFinalWithFailure(content, shell.shortOutcomeFailure(scratch, short));
+                const failure = shell.shortOutcomeFailure(scratch, short);
+                const ev_outcome = if (failure == null) "exit_0" else "exit_nonzero";
+                const ev_failure = goal.recordToolEvidence(scratch, abi.session, .{
+                    .tool = "git",
+                    .kind = git_kind,
+                    .scope = git_scope,
+                    .outcome = ev_outcome,
+                    .summary = parsed.command.value,
+                });
+                output.returnInvokeFinalWithFailure(content, goal.mergeToolFailure(scratch, failure, ev_failure));
             },
             .job => |job| {
+                // WIT `process-job` carries no failure field and Core `turn_facts` tracks live jobs directly.
+                _ = goal.recordToolEvidence(scratch, abi.session, .{
+                    .tool = "git",
+                    .kind = git_kind,
+                    .scope = git_scope,
+                    .outcome = "background_job_started",
+                    .process_id = job.process.id,
+                    .summary = parsed.command.value,
+                });
                 output.returnInvokeProcessJob(
                     job.process.id,
                     job.process.pid,

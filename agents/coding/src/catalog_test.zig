@@ -425,4 +425,11 @@ test "coding resolveWithProbe filters git, rg, and grep consistently across tool
     try std.testing.expect(unadmitted.tools.contains("git"));
     try std.testing.expect(unadmitted.tools.contains("rg"));
     try std.testing.expect(unadmitted.tools.contains("grep"));
+
+    const resolved = try catalog.resolve(a, host, "coding", "build");
+    const parsed_resolved = try std.json.parseFromSliceLeaky(Value, a, resolved.resolved_json, .{ .max_value_len = 4096 });
+    const events = parsed_resolved.object.get("lifecycle_events").?.array;
+    try std.testing.expectEqual(@as(usize, 2), events.items.len);
+    try std.testing.expectEqualStrings("on-turn-ended", events.items[0].string);
+    try std.testing.expectEqualStrings("before-turn-complete", events.items[1].string);
 }

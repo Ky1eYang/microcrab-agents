@@ -75,7 +75,8 @@ interface lifecycle {
     outcome: turn-settlement,
   }
 
-  /// Normal completion is pending. This notification cannot veto it or schedule work.
+  /// Normal completion is pending. Lifecycle scripts may inspect turn facts and
+  /// request a bounded follow-up wake through the host wake pipeline.
   @since(version = 0.13.0)
   record turn-completion-event {
     epoch-id: u64,

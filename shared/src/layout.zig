@@ -107,3 +107,19 @@ test "Mutation travel WIT records preserve wasm32 canonical ABI layout" {
     try expect(types.TravelFailure, 16, 4);
     try expect(types.TravelResult, 20, 4);
 }
+
+test "Slash and Lifecycle WIT 0.13.3 records preserve wasm32 canonical ABI layout" {
+    try expect(types.EpochReason, 1, 1);
+    try expect(types.TurnOrigin, 1, 1);
+    try expect(types.TurnSettlement, 1, 1);
+    try expect(types.TurnStartedEvent, 24, 8);
+    try expect(types.TurnEndedEvent, 24, 8);
+    try expect(types.TurnCompletionEvent, 16, 8);
+    try expect(types.SlashVisibility, 1, 1);
+    try expect(types.SlashArgSpec, 20, 4);
+    try expect(types.SlashCommandSpec, 36, 4);
+    try expect(types.SlashRequest, 48, 8);
+    try expect(types.SlashDirectOutput, 12, 4);
+    try expect(types.SlashContinueLlm, 20, 4);
+    try expect(types.SlashExecution, 24, 4);
+}

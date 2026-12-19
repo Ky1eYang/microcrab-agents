@@ -2,6 +2,7 @@
 const builtin = @import("builtin");
 const std = @import("std");
 const abi = @import("coding_abi");
+const goal = @import("goal.zig");
 const shell = @import("shell.zig");
 const support = @import("shell_support.zig");
 const types = abi.types;
@@ -287,6 +288,10 @@ pub const runtime = if (builtin.cpu.arch == .wasm32 and builtin.os.tag == .frees
                 return;
             },
         };
+        const rg_scope = if (parsed.paths.value) |paths|
+            (if (paths.len > 0) paths[0] else (parsed.cwd.value orelse "."))
+        else
+            (parsed.cwd.value orelse ".");
         switch (outcome) {
             .final => |short| {
                 const content = shortOutcomeJson(scratch, short) catch {
@@ -294,9 +299,27 @@ pub const runtime = if (builtin.cpu.arch == .wasm32 and builtin.os.tag == .frees
                     output.returnFailure(f);
                     return;
                 };
-                output.returnInvokeFinalWithFailure(content, shortOutcomeFailure(scratch, short));
+                const failure = shortOutcomeFailure(scratch, short);
+                const ev_outcome = if (failure == null) "ok" else "failed";
+                const ev_failure = goal.recordToolEvidence(scratch, abi.session, .{
+                    .tool = "rg",
+                    .kind = "search",
+                    .scope = rg_scope,
+                    .outcome = ev_outcome,
+                    .summary = ev_outcome,
+                });
+                output.returnInvokeFinalWithFailure(content, goal.mergeToolFailure(scratch, failure, ev_failure));
             },
             .job => |job| {
+                // WIT `process-job` carries no failure field and Core `turn_facts` tracks live jobs directly.
+                _ = goal.recordToolEvidence(scratch, abi.session, .{
+                    .tool = "rg",
+                    .kind = "search",
+                    .scope = rg_scope,
+                    .outcome = "background_job_started",
+                    .process_id = job.process.id,
+                    .summary = "background_job_started",
+                });
                 output.returnInvokeProcessJob(
                     job.process.id,
                     job.process.pid,

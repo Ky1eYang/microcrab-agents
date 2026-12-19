@@ -111,7 +111,7 @@ pub const TravelFailure = struct {
 pub const TravelResult = Result(void, TravelFailure);
 
 pub const CompactTrigger = enum { user, auto, self_triggered };
-pub const EpochReason = enum { compact, rollback, environment_refresh, protocol_change };
+pub const EpochReason = enum { compact, rollback, environment_refresh, protocol_change, initial };
 pub const CompactSummaryEvent = struct {
     trigger: CompactTrigger,
     summary: []const u8,
@@ -128,7 +128,19 @@ pub const SessionRestoredEvent = struct {
 pub const SessionCloseEvent = struct {
     epoch_id: u64,
 };
+pub const TurnOrigin = enum { user, framework, agent, external };
+pub const TurnStartedEvent = struct {
+    epoch_id: u64,
+    turn_id: u64,
+    origin: TurnOrigin,
+};
+pub const TurnSettlement = enum { completed, cancelled, failed, budget_ended };
 pub const TurnEndedEvent = struct {
+    epoch_id: u64,
+    turn_id: u64,
+    outcome: TurnSettlement,
+};
+pub const TurnCompletionEvent = struct {
     epoch_id: u64,
     turn_id: u64,
 };
@@ -143,6 +155,8 @@ pub const LifecycleEvent = union(enum) {
     before_session_close: SessionCloseEvent,
     on_turn_ended: TurnEndedEvent,
     on_mode_changed: ModeChangedEvent,
+    before_turn_complete: TurnCompletionEvent,
+    on_turn_started: TurnStartedEvent,
 };
 pub const CompactDecision = struct {
     summary: ?[]const u8 = null,
@@ -156,3 +170,40 @@ pub const LifecycleFailure = struct {
     message: []const u8,
 };
 pub const LifecycleResult = Result(LifecycleOutcome, LifecycleFailure);
+
+pub const SlashVisibility = enum { ephemeral, recorded };
+pub const SlashArgSpec = struct {
+    name: []const u8,
+    description: []const u8,
+    required: bool,
+};
+pub const SlashCommandSpec = struct {
+    name: []const u8,
+    description: []const u8,
+    usage: []const u8,
+    args: []const SlashArgSpec,
+    allow_while_busy: bool,
+};
+pub const SlashRequest = struct {
+    name: []const u8,
+    raw_args: []const u8,
+    epoch_id: u64,
+    turn_id: u64,
+    session_busy: bool,
+    has_user_input: bool,
+    batch_index: u32,
+    batch_len: u32,
+};
+pub const SlashDirectOutput = struct {
+    content: []const u8,
+    visibility: SlashVisibility,
+};
+pub const SlashContinueLlm = struct {
+    prompt: []const u8,
+    preamble: ?[]const u8 = null,
+};
+pub const SlashExecution = union(enum) {
+    direct_output: SlashDirectOutput,
+    continue_with_llm: SlashContinueLlm,
+    rejected: []const u8,
+};

@@ -2,6 +2,8 @@
 const builtin = @import("builtin");
 const std = @import("std");
 const types = @import("agent_types.zig");
+const wire = @import("imports.zig");
+const codec = if (builtin.cpu.arch == .wasm32) @import("codec.zig") else struct {};
 
 pub const CALLBACK_EXIT: u32 = 0;
 pub const CALLBACK_YIELD: u32 = 1;
@@ -90,7 +92,7 @@ inline fn slicePtr(bytes: []const u8) u32 {
     return if (bytes.len == 0) 0 else @intFromPtr(bytes.ptr);
 }
 
-/// Canonical ABI core Wasm intrinsics for `microcrab:agent/agent@0.11.0`.
+/// Canonical ABI core Wasm intrinsics for `microcrab:agent@0.13.3`.
 pub const wasm = if (builtin.cpu.arch == .wasm32 and builtin.os.tag == .freestanding) struct {
     pub extern "$root" fn @"[waitable-set-new]"() callconv(.C) u32;
     pub extern "$root" fn @"[waitable-set-drop]"(set: u32) callconv(.C) void;
@@ -317,63 +319,147 @@ pub const wasm = if (builtin.cpu.arch == .wasm32 and builtin.os.tag == .freestan
     }
 } else struct {};
 
-/// Separate optional Canonical ABI intrinsics for `microcrab:agent/mutation@0.13.2`.
+/// Separate optional Canonical ABI intrinsics for `microcrab:agent/mutation`.
 /// Kept outside `wasm` so agents that do not export `mutation` never import this symbol.
-pub const mutation_wasm = if (builtin.cpu.arch == .wasm32 and builtin.os.tag == .freestanding) struct {
-    pub extern "[export]microcrab:agent/mutation@0.13.2" fn @"[task-return]travel-mutation"(
+pub fn MutationWasm(comptime version: []const u8) type {
+    return if (builtin.cpu.arch == .wasm32 and builtin.os.tag == .freestanding) struct {
+        const TaskReturnFn = fn (u32, u32, u32, u32, u32) callconv(.C) void;
+        const returnFn = wire.function(
+            TaskReturnFn,
+            "[export]microcrab:agent/mutation@" ++ version,
+            "[task-return]travel-mutation",
+        );
+
+        pub fn returnTravelOk() void {
+            returnFn(0, 0, 0, 0, 0);
+        }
+
+        pub fn returnTravelError(code: []const u8, message: []const u8) void {
+            returnFn(
+                1,
+                slicePtr(code),
+                @intCast(code.len),
+                slicePtr(message),
+                @intCast(message.len),
+            );
+        }
+    } else struct {};
+}
+
+pub const mutation_wasm = MutationWasm("0.13.2");
+pub const mutation_wasm_0133 = MutationWasm("0.13.3");
+
+/// Separate optional Canonical ABI intrinsics for `microcrab:agent/lifecycle`.
+/// Kept outside `wasm` so agents that do not export `lifecycle` never import this symbol.
+pub fn LifecycleWasm(comptime version: []const u8) type {
+    return if (builtin.cpu.arch == .wasm32 and builtin.os.tag == .freestanding) struct {
+        const TaskReturnFn = fn (u32, u32, u32, u32, u32) callconv(.C) void;
+        const returnFn = wire.function(
+            TaskReturnFn,
+            "[export]microcrab:agent/lifecycle@" ++ version,
+            "[task-return]on-event",
+        );
+
+        pub fn returnAck() void {
+            returnFn(0, 0, 0, 0, 0);
+        }
+
+        pub fn returnCompact(summary: ?[]const u8) void {
+            if (summary) |text| {
+                returnFn(0, 1, 1, slicePtr(text), @intCast(text.len));
+            } else {
+                returnFn(0, 1, 0, 0, 0);
+            }
+        }
+
+        pub fn returnFailure(code: []const u8, message: []const u8) void {
+            returnFn(
+                1,
+                slicePtr(code),
+                @intCast(code.len),
+                slicePtr(message),
+                @intCast(message.len),
+            );
+        }
+    } else struct {};
+}
+
+pub const lifecycle_wasm = LifecycleWasm("0.13.2");
+pub const lifecycle_wasm_0133 = LifecycleWasm("0.13.3");
+
+/// Separate optional Canonical ABI intrinsics for `microcrab:agent/slash@0.13.3`.
+/// Kept outside `wasm` so agents that do not export `slash` never import these symbols.
+pub const slash_wasm_0133 = if (builtin.cpu.arch == .wasm32 and builtin.os.tag == .freestanding) struct {
+    pub extern "[export]microcrab:agent/slash@0.13.3" fn @"[task-return]list-commands"(
         tag: u32,
-        code_ptr: u32,
-        code_len: u32,
-        msg_ptr: u32,
-        msg_len: u32,
+        ptr: u32,
+        len: u32,
     ) callconv(.C) void;
 
-    pub fn returnTravelOk() void {
-        @"[task-return]travel-mutation"(0, 0, 0, 0, 0);
-    }
-
-    pub fn returnTravelError(code: []const u8, message: []const u8) void {
-        @"[task-return]travel-mutation"(
-            1,
-            slicePtr(code),
-            @intCast(code.len),
-            slicePtr(message),
-            @intCast(message.len),
-        );
-    }
-} else struct {};
-
-/// Separate optional Canonical ABI intrinsics for `microcrab:agent/lifecycle@0.13.2`.
-/// Kept outside `wasm` so agents that do not export `lifecycle` never import this symbol.
-pub const lifecycle_wasm = if (builtin.cpu.arch == .wasm32 and builtin.os.tag == .freestanding) struct {
-    pub extern "[export]microcrab:agent/lifecycle@0.13.2" fn @"[task-return]on-event"(
+    pub extern "[export]microcrab:agent/slash@0.13.3" fn @"[task-return]execute-slash"(
         tag: u32,
+        inner_tag_or_err_ptr: u32,
+        p0_or_err_len: u32,
         p1: u32,
         p2: u32,
         p3: u32,
         p4: u32,
     ) callconv(.C) void;
 
-    pub fn returnAck() void {
-        @"[task-return]on-event"(0, 0, 0, 0, 0);
+    pub fn returnListCommandsOk(scratch: std.mem.Allocator, specs: []const types.SlashCommandSpec) void {
+        var wire_pair: [8]u8 align(4) = undefined;
+        codec.lowerScratch([]const types.SlashCommandSpec, scratch, specs, &wire_pair);
+        const ptr = std.mem.readInt(u32, wire_pair[0..4], .little);
+        const len = std.mem.readInt(u32, wire_pair[4..8], .little);
+        @"[task-return]list-commands"(0, ptr, len);
     }
 
-    pub fn returnCompact(summary: ?[]const u8) void {
-        if (summary) |text| {
-            @"[task-return]on-event"(0, 1, 1, slicePtr(text), @intCast(text.len));
+    pub fn returnListCommandsErr(message: []const u8) void {
+        @"[task-return]list-commands"(1, slicePtr(message), @intCast(message.len));
+    }
+
+    pub fn returnDirectOutput(content: []const u8, visibility: types.SlashVisibility) void {
+        @"[task-return]execute-slash"(
+            0,
+            0,
+            slicePtr(content),
+            @intCast(content.len),
+            @intFromEnum(visibility),
+            0,
+            0,
+        );
+    }
+
+    pub fn returnContinueWithLlm(prompt: []const u8, preamble: ?[]const u8) void {
+        if (preamble) |pre| {
+            @"[task-return]execute-slash"(
+                0,
+                1,
+                slicePtr(prompt),
+                @intCast(prompt.len),
+                1,
+                slicePtr(pre),
+                @intCast(pre.len),
+            );
         } else {
-            @"[task-return]on-event"(0, 1, 0, 0, 0);
+            @"[task-return]execute-slash"(
+                0,
+                1,
+                slicePtr(prompt),
+                @intCast(prompt.len),
+                0,
+                0,
+                0,
+            );
         }
     }
 
-    pub fn returnFailure(code: []const u8, message: []const u8) void {
-        @"[task-return]on-event"(
-            1,
-            slicePtr(code),
-            @intCast(code.len),
-            slicePtr(message),
-            @intCast(message.len),
-        );
+    pub fn returnRejected(reason: []const u8) void {
+        @"[task-return]execute-slash"(0, 2, slicePtr(reason), @intCast(reason.len), 0, 0, 0);
+    }
+
+    pub fn returnExecuteErr(message: []const u8) void {
+        @"[task-return]execute-slash"(1, slicePtr(message), @intCast(message.len), 0, 0, 0, 0);
     }
 } else struct {};
 
